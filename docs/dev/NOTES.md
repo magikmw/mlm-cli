@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 186
+- **Next entry**: 187
 - **Last release**: `v0.5.1`
 - **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (Task 1 implementation, phase 11), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Active changeset**: `jiff-migration` (merge gate done, phase 13 next), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2626,6 +2626,18 @@ Review: `plans/reports/jiff-migration-consistency.md`, F1-F7.
 - F6: Task 1 may use `build:` and `test:` for steps that touch only
   dependencies or tests.
 - F7: stale names, line citations and grep pattern fixed.
+
+### 186. jiff-migration tasks merged
+
+Tasks 1, 3 and 2 merged into `jiff-migration` in that order (0fe30bc,
+04bc2c9, bf3a779). Task 1 shipped with a completion report: one swap
+commit with no bridge module, the edges in their own commit, and jiff
+resolving to 1.0.3. Tasks 2 and 3 shipped as planned. Merge gate on
+the merged tree passed: fmt, clippy, 1083 tests, the same suite with
+`MLM_TZ=Not/AZone TZ=Asia/Tokyo`, and `cargo deny`. A hand check
+confirmed the zone error exits 1 before creating a database. The
+Windows `status_cli` un-ignore and `TZ=Nowhere/Land` on Windows and
+macOS are unverified until CI runs.
 
 ## Open questions (still need answers)
 
