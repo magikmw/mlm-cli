@@ -19,6 +19,7 @@ fn mlm_utc(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .output()
         .expect("failed to run mlm binary")
 }

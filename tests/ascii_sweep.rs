@@ -18,6 +18,8 @@ fn mlm(db_path: &std::path::Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_mlm"))
         .args(args)
         .env("MLM_DB_PATH", db_path)
+        .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .output()
         .expect("failed to run mlm binary")
 }
