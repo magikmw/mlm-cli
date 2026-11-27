@@ -28,7 +28,9 @@ pub enum Cause {
     /// Did not match the argument's grammar at all.
     Shape,
     /// Matched the grammar but a component is outside its legal range
-    /// (week `0`, a year outside `1000..=9999`, or a month outside 1-12).
+    /// (week `0`, a week id year outside `1000..=9998`, a month year
+    /// outside `0..=9998`, a `-N` DATE year outside `1000..=9999`, or a
+    /// month outside 1-12).
     OutOfRange,
     /// A `-N` WEEK_ID or MONTH that resolves before the earliest id its
     /// absolute form accepts (`1000-01` weeks, `0000-01` months), or whose
@@ -245,8 +247,10 @@ const MIN_YEAR: i32 = 1000;
 /// Last year a `DATE` may name.
 const MAX_YEAR: i32 = 9999;
 
-/// Last year a `WEEK_ID` or `MONTH` may name.
-const MAX_PERIOD_YEAR: i32 = MAX_YEAR;
+/// Last year a `WEEK_ID` or `MONTH` may name. The cap keeps every week
+/// seven dates long, because week 9999-52 would hold only five dates
+/// inside `Date`'s range.
+const MAX_PERIOD_YEAR: i32 = 9998;
 
 /// Number of ISO weeks in an ISO year: always 52 or 53 (§6.1).
 ///
@@ -261,7 +265,7 @@ pub fn iso_weeks_in_year(iso_year: i32) -> u32 {
 /// An ISO-8601 week: (ISO year, week number). Always Monday-start (§1.3).
 ///
 /// Invariant: `week` is a real ISO week for `iso_year` and
-/// `1000 <= iso_year <= 9999`. Fields are private so it cannot be bypassed.
+/// `1000 <= iso_year <= 9998`. Fields are private so it cannot be bypassed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WeekId {
     iso_year: i32,
@@ -444,7 +448,7 @@ pub fn parse_week_id(s: &str, today: Date) -> Result<WeekId, DateWeekError> {
 
 /// A calendar month: (calendar year, month 1-12).
 ///
-/// Invariant: `1 <= month <= 12` and `0 <= year <= 9999`. That is wider
+/// Invariant: `1 <= month <= 12` and `0 <= year <= 9998`. That is wider
 /// than `parse_date`'s `1000..=9999`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Month {
@@ -1240,9 +1244,9 @@ mod tests {
     }
 
     #[test]
-    fn parse_month_accepts_any_four_digit_year() {
+    fn parse_month_accepts_years_0_to_9998() {
         assert_eq!(parse_month("0000-01", TODAY()), Ok(mo(0, 1)));
-        assert_eq!(parse_month("9999-12", TODAY()), Ok(mo(9999, 12)));
+        assert_eq!(parse_month("9998-12", TODAY()), Ok(mo(9998, 12)));
     }
 
     #[test]
@@ -1280,6 +1284,10 @@ mod tests {
             Month::new(-1, 1, "x"),
             Err(month_err("x", Cause::OutOfRange))
         );
+        assert_eq!(
+            Month::new(9999, 1, "x"),
+            Err(month_err("x", Cause::OutOfRange))
+        );
     }
 
     #[test]
@@ -1292,7 +1300,7 @@ mod tests {
             (mo(2100, 2), (d(2100, 2, 1), d(2100, 2, 28))),
             (mo(2026, 4), (d(2026, 4, 1), d(2026, 4, 30))),
             (mo(0, 1), (d(0, 1, 1), d(0, 1, 31))),
-            (mo(9999, 12), (d(9999, 12, 1), d(9999, 12, 31))),
+            (mo(9998, 12), (d(9998, 12, 1), d(9998, 12, 31))),
         ];
         for (month, span) in cases {
             assert_eq!(month.span(), span, "{month:?}");
@@ -1699,5 +1707,104 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(msg.contains("future"), "{msg}");
+    }
+
+    // --- year cap: WEEK_ID and MONTH stop at 9998 ---------------------------
+
+    #[test]
+    fn week_id_year_cap_is_9998() {
+        assert!(parse_week_id("9998-52", TODAY()).is_ok());
+        assert!(WeekId::new(9998, 52, "x").is_ok());
+        for input in ["9999-01", "9999-52", "9999-53"] {
+            assert_eq!(
+                parse_week_id(input, TODAY()),
+                Err(week_err(input, Cause::OutOfRange)),
+                "{input}"
+            );
+        }
+        assert_eq!(
+            WeekId::new(10000, 1, "x"),
+            Err(week_err("x", Cause::OutOfRange))
+        );
+        assert_eq!(
+            parse_week_id("0999-52", TODAY()),
+            Err(week_err("0999-52", Cause::OutOfRange))
+        );
+        assert_eq!(
+            parse_week_id("9999-01", TODAY()).unwrap_err().to_string(),
+            r#"invalid WEEK_ID "9999-01": week number must be 1 or greater"#
+        );
+    }
+
+    #[test]
+    fn month_year_cap_is_9998() {
+        assert_eq!(parse_month("9998-12", TODAY()), Ok(mo(9998, 12)));
+        for input in ["9999-12", "9999-01"] {
+            assert_eq!(
+                parse_month(input, TODAY()),
+                Err(month_err(input, Cause::OutOfRange)),
+                "{input}"
+            );
+        }
+        assert_eq!(
+            Month::new(9999, 1, "x"),
+            Err(month_err("x", Cause::OutOfRange))
+        );
+        assert_eq!(
+            parse_month("9999-12", TODAY()).unwrap_err().to_string(),
+            r#"invalid MONTH "9999-12": month must be 1-12"#
+        );
+    }
+
+    #[test]
+    fn last_accepted_week_and_month_have_full_spans() {
+        // 9998-12-31 is a Thursday, so 9998 has 53 weeks.
+        assert!(parse_week_id("9998-53", TODAY()).is_ok());
+        let last = wk(9998, 53);
+        assert_eq!(last.dates().len(), 7);
+        assert_eq!(last.span(), (d(9998, 12, 28), d(9999, 1, 3)));
+        assert_eq!(WeekId::from_date(d(9999, 1, 3)), last);
+        assert_eq!(mo(9998, 12).span(), (d(9998, 12, 1), d(9998, 12, 31)));
+    }
+
+    #[test]
+    fn week_range_never_steps_past_the_cap() {
+        assert_eq!(week_range(wk(9998, 52), wk(9998, 53)).count(), 2);
+    }
+
+    #[test]
+    fn relative_week_from_a_year_9999_clock_stops_at_the_cap() {
+        // 9999-12-20 is in week 9999-51.
+        let today = d(9999, 12, 20);
+        assert_eq!(WeekId::from_date(today).week(), 51);
+        assert_eq!(
+            parse_week_id("-50", today),
+            Err(week_err("-50", Cause::OffsetOutOfRange))
+        );
+        assert_eq!(parse_week_id("-51", today), Ok(wk(9998, 53)));
+    }
+
+    #[test]
+    fn relative_date_offsets_at_the_span_and_date_limits_are_out_of_range() {
+        let today = d(2026, 2, 12);
+        for input in [
+            "-7304484",
+            "-7304485",
+            "-9223372036854775807",
+            "-9223372036854775808",
+        ] {
+            assert_eq!(
+                resolve_date(input, today),
+                Err(date_err(input, Cause::OutOfRange)),
+                "{input}"
+            );
+        }
+        for input in ["-1043497", "-1043499"] {
+            assert_eq!(
+                parse_week_id(input, today),
+                Err(week_err(input, Cause::OffsetOutOfRange)),
+                "{input}"
+            );
+        }
     }
 }

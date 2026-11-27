@@ -259,4 +259,29 @@ mod tests {
         let mut full: &mut [u8] = &mut [];
         assert!(run_notes(&conn, d(2026, 1, 7), &args(None, None, None), &mut full).is_ok());
     }
+
+    #[test]
+    fn year_9999_week_and_month_are_rejected() {
+        let today = d(2026, 10, 24);
+        assert_eq!(
+            resolve_range(&args(None, Some("9999-01"), None), today),
+            Err(DateWeekError::new(
+                ArgKind::WeekId,
+                "9999-01",
+                Cause::OutOfRange
+            ))
+        );
+        assert_eq!(
+            resolve_range(&args(None, None, Some("9999-12")), today),
+            Err(DateWeekError::new(
+                ArgKind::Month,
+                "9999-12",
+                Cause::OutOfRange
+            ))
+        );
+        assert_eq!(
+            resolve_range(&args(Some("9999-12-31"), None, None), today),
+            Ok((d(9999, 12, 31), d(9999, 12, 31)))
+        );
+    }
 }

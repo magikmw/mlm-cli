@@ -15,6 +15,20 @@ pub(crate) const WARSAW_RULE: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
 /// Stands in for `America/New_York`. July is EDT (UTC-4).
 pub(crate) const NEW_YORK_RULE: &str = "EST5EDT,M3.2.0,M11.1.0";
 
+/// UTC-5 standard. Local 2026-03-29 00:00-00:59 does not exist. The
+/// transition is 2026-03-29T05:00:00Z and the day starts at local 01:00.
+pub(crate) const GAP_AT_MIDNIGHT_RULE: &str = "AAA5BBB,M3.5.0/0,M10.5.0/3";
+
+/// UTC-5 standard. The transition is 2026-03-28 23:30 standard, which is
+/// 2026-03-29T04:30:00Z, and local time jumps to 2026-03-29 00:30. Local
+/// midnight lies inside the gap, which starts before it.
+pub(crate) const GAP_BEFORE_MIDNIGHT_RULE: &str = "AAA5BBB,M3.5.6/23:30,M10.5.0/3";
+
+/// UTC-5 standard. The fall-back is 2026-10-25 01:00 DST (05:00Z) and
+/// clocks return to 00:00, so local midnight occurs at 04:00Z and again
+/// at 05:00Z.
+pub(crate) const FOLD_AT_MIDNIGHT_RULE: &str = "AAA5BBB,M3.5.0/2,M10.5.0/1";
+
 pub(crate) fn zone(rule: &str) -> TimeZone {
     TimeZone::posix(rule).expect("test rule string is a valid POSIX TZ")
 }

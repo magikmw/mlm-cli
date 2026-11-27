@@ -512,4 +512,15 @@ mod tests {
         assert!(err.downcast_ref::<crate::OutputError>().is_some());
         assert_eq!(get_week_target(&conn, &wk(2026, 41)).unwrap(), Some(1200));
     }
+
+    #[test]
+    fn target_for_a_year_9999_week_is_rejected() {
+        let conn = new_conn();
+        let err = apply(&conn, civil::date(2026, 2, 12), &args(&["9999-01", "40h"])).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"invalid WEEK_ID "9999-01": week number must be 1 or greater"#
+        );
+        assert_eq!(row_count(&conn), 0);
+    }
 }

@@ -550,7 +550,7 @@ pub fn week_targets_in_range(
 mod tests {
     use super::*;
     use crate::db;
-    use crate::test_support::{new_york, ts, warsaw};
+    use crate::test_support::{GAP_AT_MIDNIGHT_RULE, new_york, ts, warsaw, zone};
     use jiff::civil;
 
     fn test_db() -> Connection {
@@ -672,6 +672,24 @@ mod tests {
             .expect("real time");
         assert_eq!(january.at_utc, utc(2026, 1, 16, 4, 30, 0));
         assert_eq!(january.date, d(2026, 1, 15));
+    }
+
+    #[test]
+    fn punch_at_the_day_start_and_the_gap_boundary() {
+        let z = zone(GAP_AT_MIDNIGHT_RULE);
+        let at = |date, h, m| punch_from_local(1, PunchKind::Start, date, t(h, m), &z);
+        let first = at(d(2026, 3, 29), 1, 0).expect("first minute after the gap");
+        assert_eq!(first.at_utc, utc(2026, 3, 29, 5, 0, 0));
+        assert_eq!(first.date, d(2026, 3, 29));
+        for (h, m) in [(0, 59), (0, 30)] {
+            assert!(matches!(
+                at(d(2026, 3, 29), h, m),
+                Err(StorageError::NonexistentLocalTime { .. })
+            ));
+        }
+        let last = at(d(2026, 3, 28), 23, 59).expect("last minute before the gap");
+        assert_eq!(last.at_utc, utc(2026, 3, 29, 4, 59, 0));
+        assert_eq!(last.date, d(2026, 3, 28));
     }
 
     #[test]

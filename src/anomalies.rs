@@ -7,8 +7,8 @@
 //! pure: no database, no clock beyond the injected `now_utc`.
 
 use jiff::Timestamp;
-use jiff::civil::{Date, Time};
-use jiff::tz::TimeZone;
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 
 use crate::date::{format_date, format_date_with_weekday};
 use crate::render;
@@ -377,12 +377,31 @@ fn latest_open_next(ctx: &DateContext, b: &DateBuckets<'_>, tz: &TimeZone) -> Op
     render::next_punch_after(b.day, &open.start, tz)
 }
 
-/// The first instant of `date` in `tz`. A repeated midnight starts the day
-/// at the first pass.
+/// The first real instant of `date` in `tz`. A midnight skipped by a DST
+/// gap starts the day at the gap's end. A repeated midnight starts it at
+/// the first pass.
 fn local_midnight(date: Date, tz: &TimeZone) -> Timestamp {
-    tz.to_ambiguous_timestamp(date.to_datetime(Time::midnight()))
-        .earlier()
-        .expect("midnight of a date up to today's is a valid instant")
+    let midnight = date.to_datetime(Time::midnight());
+    let ambiguous = tz.to_ambiguous_timestamp(midnight);
+    match ambiguous.offset() {
+        AmbiguousOffset::Gap { after, .. } => gap_end(tz, midnight, after),
+        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => ambiguous
+            .earlier()
+            .expect("midnight of a date up to today's is a valid instant"),
+    }
+}
+
+/// The transition that ends the gap holding `midnight`. Reading `midnight`
+/// at the post-gap offset lands before the transition, so the next
+/// transition is the gap's end.
+fn gap_end(tz: &TimeZone, midnight: DateTime, after: Offset) -> Timestamp {
+    let before_gap = after
+        .to_timestamp(midnight)
+        .expect("a gap's midnight is a valid instant");
+    tz.following(before_gap)
+        .next()
+        .expect("a gap ends at a transition")
+        .timestamp()
 }
 
 fn day_end(date: Date, tz: &TimeZone) -> Timestamp {
@@ -850,6 +869,9 @@ mod tests {
 mod overlap_tests {
     use super::*;
     use crate::storage::{PunchKind, punch_from_local};
+    use crate::test_support::{
+        FOLD_AT_MIDNIGHT_RULE, GAP_AT_MIDNIGHT_RULE, GAP_BEFORE_MIDNIGHT_RULE, ts, zone,
+    };
     use jiff::civil;
 
     fn past() -> Date {
@@ -1334,5 +1356,79 @@ mod overlap_tests {
     fn a_stop_after_the_window_creates_the_overlap() {
         let a = with_end(e7_fixture(), 16, 0);
         assert_eq!(a.overlaps.len(), 1);
+    }
+
+    // ---- §3.3: the start of a day --------------------------------------
+
+    #[test]
+    fn local_midnight_in_a_midnight_gap_is_the_gaps_end() {
+        let z = zone(GAP_AT_MIDNIGHT_RULE);
+        assert_eq!(
+            local_midnight(civil::date(2026, 3, 29), &z),
+            ts(2026, 3, 29, 5, 0, 0)
+        );
+        assert_eq!(
+            local_midnight(civil::date(2026, 3, 28), &z),
+            ts(2026, 3, 28, 5, 0, 0)
+        );
+    }
+
+    #[test]
+    fn local_midnight_when_the_gap_starts_before_midnight() {
+        let z = zone(GAP_BEFORE_MIDNIGHT_RULE);
+        assert_eq!(
+            local_midnight(civil::date(2026, 3, 29), &z),
+            ts(2026, 3, 29, 4, 30, 0)
+        );
+    }
+
+    #[test]
+    fn local_midnight_in_a_repeated_midnight_is_the_first_pass() {
+        let z = zone(FOLD_AT_MIDNIGHT_RULE);
+        assert_eq!(
+            local_midnight(civil::date(2026, 10, 25), &z),
+            ts(2026, 10, 25, 4, 0, 0)
+        );
+    }
+
+    #[test]
+    fn local_midnight_in_utc_is_the_instant() {
+        assert_eq!(
+            local_midnight(civil::date(2026, 3, 29), &TimeZone::UTC),
+            ts(2026, 3, 29, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn day_end_uses_the_next_days_start() {
+        let z = zone(GAP_AT_MIDNIGHT_RULE);
+        assert_eq!(
+            day_end(civil::date(2026, 3, 28), &z),
+            local_midnight(civil::date(2026, 3, 29), &z)
+        );
+    }
+
+    #[test]
+    fn overlap_detected_across_a_midnight_gap() {
+        let z = zone(GAP_AT_MIDNIGHT_RULE);
+        let p = |id, kind, date, h, m| punch_from_local(id, kind, date, t(h, m), &z).unwrap();
+        let d28 = civil::date(2026, 3, 28);
+        let d29 = civil::date(2026, 3, 29);
+        let day = [
+            p(1, PunchKind::Start, d28, 22, 0),
+            p(2, PunchKind::Start, d28, 23, 30),
+            p(3, PunchKind::End, d28, 23, 45),
+        ];
+        let next = [p(4, PunchKind::End, d29, 1, 30)];
+        let b = DateBuckets {
+            prev: &[],
+            day: &day,
+            next: &next,
+        };
+        let facts = date_facts(&b, d28, d29, ts(2026, 3, 29, 12, 0, 0), &z);
+        assert_eq!(facts.overlaps.len(), 1, "{facts:?}");
+        let pair = facts.overlaps[0];
+        assert_eq!(pair.first.label(&z), "22:00-01:30");
+        assert_eq!(pair.second.label(&z), "23:30-23:45");
     }
 }
