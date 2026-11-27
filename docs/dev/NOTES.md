@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 182
+- **Next entry**: 183
 - **Last release**: `v0.5.1`
 - **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (spec locked, phase 5), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Active changeset**: `jiff-migration` (plan review, phase 6), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2553,6 +2553,24 @@ and G1-G8. No user decision needed.
 Spec locked. Provisional task count: 2-3, because the type swap
 crosses every module and the zone resolver is its own unit. Phase 5
 decides.
+
+### 182. jiff-migration changeset plan
+
+Plan: `plans/jiff-migration-plan.md`, by phase 5, with four tasks.
+
+- The planner found no file split of the type swap that builds alone,
+  because chrono types sit in public signatures every module uses. So
+  Task 1 is serial and large.
+- Coordinator fold: planned Task 4 (§3.3 edges) merged into Task 1 as
+  its second commit, `fix:`. Task 1 rewrites every file Task 4 would
+  audit. Kept apart, the edge behavior would ship in a `refactor:`
+  commit with no changelog line, and Task 4 would audit code it doesn't
+  own.
+- Result: three tasks. Task 1 (swap + edges) first, then Tasks 2 (zone
+  resolution, `feat:`) and 3 (harness pinning, `test:`) in parallel.
+  Three tasks keep the full ladder, phase 10 included.
+- Release only after Task 2, since between Tasks 1 and 2 the zone comes
+  from `jiff`'s default lookup.
 
 ## Open questions (still need answers)
 
