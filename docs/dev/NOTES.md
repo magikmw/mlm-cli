@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 180
+- **Next entry**: 181
 - **Last release**: `v0.5.1`
 - **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (brainstorm), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Active changeset**: `jiff-migration` (spec review round 2), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2476,6 +2476,49 @@ SPEC.md and PLAN.md:
   tagging. It drops the stray "Other Changes" line from `4dfd612`.
 - Released `v0.5.1`, release commit `143ccc9`. All Release workflow
   jobs green, including signing and the crates.io publish.
+
+### 180. jiff-migration spec review folded
+
+Review: `plans/reports/jiff-migration-spec-review.md`, needs-rework,
+F1-F10 and U1-U10.
+
+User decisions:
+
+- An undeterminable zone is an error, exit 1 (F1, F2, U4, U5).
+- `MLM_TZ` picks the zone ahead of `TZ`. No `--tz` flag, because a
+  zone the system can't hold belongs in the shell profile.
+
+Coordinator decisions:
+
+- F3: month `9999-12` keeps working. Week `9999-52` becomes out of
+  range, since its end is past `jiff`'s last date. Huge `-N` keeps its
+  error and never panics.
+- F4: the spec requires gap detection, because `jiff`'s `earlier()`
+  shifts a gap time instead of failing. Midnight in a gap starts the
+  day at its first real instant. Only zones that skip midnight see it.
+- F5: the gap error keeps `YYYY-MM-DD HH:MM:SS`. Tests may change
+  assertions on internal rendering.
+- F6: unit-test zones must not read the host tz database. The planner
+  picks how.
+- F7: `env_logger` 0.11.12 uses `jiff` 1, so bump it and take `jiff` 1.
+  One copy in the tree.
+- F8: wording fixed. The panic_fixes TZ tests stay Unix-only by design.
+- F9: covered by the new §3.2 tests.
+- F10: chrono comments added to §5. Library API change goes in §1.3.
+- U3: Windows binary growth goes in §1.3.
+
+Dropped:
+
+- U1, Windows users who already export `TZ`. It restates the feature,
+  and the changelog line covers it.
+- F5's hand-edited database rows. Not normal use.
+- U9, U10. Checked, no gap.
+
+Phase 14 runs, tier `returning`. Zone selection and its error change
+something existing users rely on, and nothing touches first-run output.
+
+`MLM_TZ` and the zone error are new mechanisms added in the fold, so a
+second review round runs, scoped to §3.2 and its tests.
 
 ## Open questions (still need answers)
 
