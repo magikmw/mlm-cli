@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 185
+- **Next entry**: 186
 - **Last release**: `v0.5.1`
 - **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (task plan re-align, phase 9), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Active changeset**: `jiff-migration` (Task 1 implementation, phase 11), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2610,6 +2610,22 @@ dates near `jiff`'s last instant need fallback code. User chose to cap
 `WEEK_ID` and `MONTH` at year 9998 instead (spec §3.3 amended). Year
 9999 gets the existing out-of-range error for its kind. `DATE` keeps
 1000-9999, since a future date never reaches a range walk.
+
+### 185. jiff-migration consistency review folded
+
+Review: `plans/reports/jiff-migration-consistency.md`, F1-F7.
+
+- F1: Task 2's new CLI test harness removes `MLM_TZ` and pins `TZ` by
+  default. The merge-gate hostile run checks it.
+- F2: Task 2 builds on Task 1's `parse -> (Cli, TimeZone)` and
+  `ParseFailure::Zone`, and only swaps the provider in `main.rs`.
+- F3: Task 2 reuses Task 1's `cli.rs` provider tests.
+- F4: Task 3 merges before Task 2.
+- F5: the coordinator updates AGENTS.md Layout at follow-up. A
+  `coverage-baseline.json` merge conflict keeps the higher value.
+- F6: Task 1 may use `build:` and `test:` for steps that touch only
+  dependencies or tests.
+- F7: stale names, line citations and grep pattern fixed.
 
 ## Open questions (still need answers)
 

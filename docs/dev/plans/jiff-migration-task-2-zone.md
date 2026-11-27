@@ -8,7 +8,7 @@ Spec: `docs/dev/specs/2026-11-25-jiff-migration.md` §3.2, §4, §5.
 - `docs/dev/plans/jiff-migration-plan.md` (all)
 - `docs/dev/specs/2026-11-25-jiff-migration.md` (all)
 - `docs/dev/plans/reports/jiff-migration-plan-review.md` (all), NOTES.md 180-183
-- Sibling task plans: none exist yet. `docs/dev/plans/jiff-migration-task-1-swap.md` is absent at 001e4e7 (`ls docs/dev/plans/jiff-migration*` shows only the changeset plan). See the dependencies table.
+- Sibling task plan: `docs/dev/plans/jiff-migration-task-1-swap.md` (contract 2 at lines 215-269, provider tests at 783-786, handoffs at 924-926). See the dependencies table.
 - Source at 001e4e7: `src/main.rs` (all), `src/lib.rs` (all), `src/cli.rs` lines 330-520, plus a grep over the rest of `cli.rs`; `tests/status_cli.rs` 1-60, `tests/ascii_sweep.rs` 1-60, `tests/panic_fixes_cli.rs` 1-40
 - `clippy.toml` (cognitive-complexity-threshold 15), `.githooks/pre-commit` (fmt, complexity, coverage ratchet), `coverage-baseline.json` (99.5253%), `Cargo.toml` (chrono still present, no jiff yet)
 - jiff 1.0.2 at `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/jiff-1.0.2/src/tz/`: `timezone.rs` (`system` 334, `try_system` 400, `get` 439, `posix` 515, `iana_name` 675, `to_offset` 930), `system/mod.rs` (`get` 174, `get_force` 190-205, `get_env_tz` 205+), `system/unix.rs` (all, `get` 19, `read` 25), `db/mod.rs` (`get` 511, UTC and `Etc/Unknown` guarantees at 499, 934-963); jiff-core 0.1.1 `src/tz/posix.rs:119` (`TzEnv::parse_os_str`)
@@ -24,7 +24,7 @@ Files this task owns (changeset plan, Task 2):
 | `src/zone.rs` (new) | resolver, `ZoneError`, unit tests |
 | `src/lib.rs` | one `pub mod zone;` line, alphabetical (after `week_view`) |
 | `src/main.rs` | replace the always-Ok provider expression only |
-| `src/cli.rs` | zone-failure arm of `ParseFailure`; provider call sites already exist from Task 1 |
+| `src/cli.rs` | `parse` doc comment only. `ParseFailure::Zone`, the provider call sites and their unit tests are Task 1's |
 | `tests/zone_cli.rs` (new) | CLI tests for §3.2 |
 
 Not touched:
@@ -36,7 +36,7 @@ Not touched:
 | every existing `tests/*.rs` harness (`MLM_TZ` removal, `TZ` pin) | Task 3 |
 | `docs/dev/SPEC.md`, `README.md`, `docs/dev/NOTES.md`, changelog | coordinator |
 
-`tests/zone_cli.rs` sets its own env, so it does not depend on Task 3.
+`tests/zone_cli.rs` sets its own env, so it does not depend on Task 3. Its builder removes `MLM_TZ` and pins `TZ` to `UTC` by default. A test that needs a value sets it explicitly after the builder runs. See "Harness for `tests/zone_cli.rs`".
 
 ## Facts gathered
 
@@ -47,7 +47,7 @@ Current code (001e4e7, chrono era; Task 1 rewrites these lines):
 - `src/cli.rs:380-390` `parse`: after a successful parse it reads `chrono::Local::now().date_naive()` (385) and calls `lone_week_id_failure`.
 - `src/cli.rs:392-404` `classify`: returns early for help and version at 394-396 (`!err.use_stderr()`), and reads `today` at 398 only after that. Usage errors are therefore the only `classify` path that needs the zone.
 - `src/cli.rs:348-377` `ParseFailure` has `Clap(clap::Error)` and `SwappedWeekTarget(String)`. `exit_code` gives 2 for usage errors, and `report` prints.
-- `src/cli.rs:431-442` `lone_week_id_failure` calls `classify` again on a reduced arg list. This is a second provider call on one path. It is harmless because both calls see the same environment.
+- `src/cli.rs:431-442` `lone_week_id_failure` calls `classify` again on a reduced arg list. Task 1 removes the second provider call through an internal `classify_in` that takes the resolved zone (Task 1 plan line 239), so `parse` calls the provider at most once.
 - `src/lib.rs:8-24` module list, alphabetical.
 - No `arg_required_else_help` or `subcommand_required` in `src/cli.rs` (grep empty), so bare `mlm` is a clap usage error (`use_stderr()` true) and takes the zone-first path below.
 - Existing test harnesses pin `TZ` as `.env("TZ", "UTC")` (`tests/panic_fixes_cli.rs:18-24`). Backdated punches are `start 22:00 --date 2026-10-03` (`tests/orphan_stop_cli.rs:95`).
@@ -205,21 +205,20 @@ Decisions:
 
 ### `src/cli.rs` and `src/main.rs`
 
-Contract 2 as I read it, since Task 1's plan is not on disk:
+Task 1 (plan lines 215-269) already provides the whole parse side of contract 2:
 
-- `cli::parse` takes a provider `&dyn Fn() -> anyhow::Result<TimeZone>` (or an equivalent generic bound), calls it on a successful parse and in `classify` for a usage error, and never for help or version. Task 1 passes an always-Ok closure built on `TimeZone::system()`.
-- `ParseFailure` carries a zone-failure case that `report` prints as `error: {e}` and exits with 1.
+- `type ZoneProvider<'a> = &'a dyn Fn() -> anyhow::Result<TimeZone>` and `cli::parse(args, zone: ZoneProvider<'_>) -> Result<(Cli, TimeZone), ParseFailure>`.
+- `ParseFailure::Zone(anyhow::Error)`, which `report` prints as `error: {e}` with exit code 1.
+- The call sites. The provider runs once after a successful parse, or once inside `classify` for a usage error, and never for help or version.
+- `main` resolves the zone once through `parse` and hands it on, with an always-Ok provider built on `TimeZone::system()` (Task 1 plan line 250).
 
-My changes assume that shape and replace the provider. Two cases:
+Task 2 swaps that provider expression in `main.rs`:
 
-1. Task 1 already has a variant for provider errors. Task 2 changes only `main.rs`:
-   ```rust
-   let provider = || mlm::zone::resolve().map_err(anyhow::Error::from);
-   ```
-   and passes it where Task 1 passed its always-Ok closure. `ZoneError` is `std::error::Error + Send + Sync + 'static`, so `anyhow::Error::from` works. (`OsString` and the enums are `Send + Sync`.)
-2. Task 1 built the provider with a type that cannot carry a failure (for example a bare `TimeZone` return). Then Task 1's contract 2 is not met and the integration check below fails. Task 2 does not widen signatures silently. It records the mismatch in its completion report and uses this fallback, which stays inside `cli.rs` and `main.rs`:
-   - add `ParseFailure::Zone(anyhow::Error)` with `exit_code` 1 and `report` writing `error: {e}` to stderr;
-   - the two provider call sites (successful-parse path and `classify` after the help/version early return) map `Err(e)` to that variant.
+```rust
+let provider = || mlm::zone::resolve().map_err(anyhow::Error::from);
+```
+
+`ZoneError` is `std::error::Error + Send + Sync + 'static`, so `anyhow::Error::from` works. (`OsString` and the enums are `Send + Sync`.) The `ParseFailure::Zone` wording lives in `ZoneError`'s `Display` above. Task 2 adds no `ParseFailure` arm and changes no `cli.rs` signature.
 
 The ordering that spec §3.2 requires follows from the call sites and needs no extra branching:
 
@@ -240,17 +239,21 @@ The doc comment on `parse` is updated to state "zone first, never for help or ve
 
 | Piece | What I assume | Re-check at integration |
 |---|---|---|
-| `cli::parse` signature | takes a fallible zone provider (closure or `&dyn Fn() -> Result<TimeZone, E>`), returns the `Cli` and does not return the zone | the exact parameter type and the error type `E`; if `E` is not `anyhow::Error`, adapt the `map_err` in `main.rs` |
-| zone handoff to the rest of `run` | Task 1's `run` obtains the zone for `dispatch` and the clock. Either it calls the provider again after `parse`, or `parse` returns it | if it calls the provider a second time, both calls run `resolve()` and agree because env is static; no change needed. If `parse` returns the zone, nothing for me |
-| provider error variant | a `ParseFailure` case or other path reaching `report` with exit 1 | Task 1 may have named it differently; use its name in my tests |
+| `cli::parse` signature | `parse(&[OsString], ZoneProvider<'_>) -> Result<(Cli, TimeZone), ParseFailure>`, with `ZoneProvider` = `&dyn Fn() -> anyhow::Result<TimeZone>` (Task 1 plan lines 221-229) | the alias and the return type are as written |
+| zone handoff to the rest of `run` | `parse` returns the zone and `main` resolves once (Task 1 plan line 924) | nothing for me |
+| provider error variant | `ParseFailure::Zone(anyhow::Error)`, exit 1, `error: {e}` (Task 1 plan lines 224, 242) | nothing for me |
 | zone type | `jiff::tz::TimeZone` by reference (contract 1) | none |
 | `main.rs` interim provider | always-Ok, built on `TimeZone::system()` | replace that one expression |
 | `Cargo.toml` | `jiff` 1 with default features, `tz-system` on | `cargo tree -e features -i jiff` shows `tz-system` |
-| today in `cli.rs` | derived from the provider's zone at both former chrono sites (`cli.rs:385, 398`) | those two reads use the provider's zone, not `Zoned::now()` with the system zone. Task 2's acceptance requires it |
+| today in `cli.rs` | derived from the provider's zone at both former chrono sites (`cli.rs:385, 398`) through Task 1's `today_in(&tz)` | those two reads use the provider's zone, not `ZonedDateTime::now()` with the system zone. Task 1's `today_in_uses_the_given_zone` covers it |
 
-If Task 1's plan file exists by the time this plan is read, the implementer diffs each row against it first and records the result in the completion report.
+The implementer diffs each row against the Task 1 plan and the merged code first, and records the result in the completion report.
 
 ## Test plan
+
+### Harness for `tests/zone_cli.rs`
+
+One builder spawns `CARGO_BIN_EXE_mlm`. It sets `MLM_DB_PATH`, calls `.env_remove("MLM_TZ")` and pins `.env("TZ", "UTC")`. A test that needs a value sets it on the returned `Command` (`.env("MLM_TZ", ..)` or `.env("TZ", ..)`), which replaces the default. A test that needs `TZ` unset calls `.env_remove("TZ")`. So the file passes under `MLM_TZ=Not/AZone TZ=Asia/Tokyo cargo test` (the merge-gate check) because no inherited value reaches a child. The cases below that say "no `MLM_TZ`" or "`TZ` unset" rely on this default.
 
 ### AC1: precedence `MLM_TZ`, then `TZ`, then OS (spec §3.2 list; §4 "MLM_TZ wins over TZ" and "TZ ... wins over the OS zone")
 
@@ -315,17 +318,20 @@ CLI, each with `MLM_TZ=Nowhere/Land`:
 
 ### AC6: the two parse-error date reads in `src/cli.rs` use the resolved zone (changeset Task 2 acceptance; §3.2)
 
-The read sites are the successful-parse path and `classify`. Tests:
+Task 1 owns every `cli.rs` unit test for this. Task 2 adds none and edits none:
 
-- Existing `cli.rs` unit tests that take an explicit `today` (`swapped_week_target`, `lone_week_id_failure`) stay Task 1's and are not edited here.
-- One new `cli.rs` unit test passes a provider that counts calls and returns `Err`: `parse(["mlm", "--help"], provider)` returns a clap failure and the count is 0. `parse(["mlm", "status"], provider)` returns the zone failure and the count is 1. `parse(["mlm", "bogus"], provider)` returns the zone failure.
-- A counting provider that returns `Ok(zone)` verifies the zone is the one the provider returned, not the system's: the implementer asserts `today` is derived from the provider's zone by using a rule zone whose date differs from UTC's at a fixed instant. Skip if the clock cannot be injected here (the clock is read in `run`). The count assertions above are the required part. Record the gap if skipped.
+- `parse_never_calls_the_provider_for_help_and_version` (provider count 0 for help and version).
+- `parse_returns_the_zone_the_provider_gave` (one call, the returned zone).
+- `usage_error_reports_a_provider_failure_first` (a failing provider gives `ParseFailure::Zone` with exit 1 for `status` and `bogus`, and a working provider gives exit 2 for the bogus args. It also calls `report()` on a `Zone` value).
+- `today_in_uses_the_given_zone` (today comes from the given zone).
+
+Task 1 plan lines 783-786. What stays Task 2's is the exact-text and resolver coverage in AC3 to AC5 and the CLI tests there, which exercise the real resolver end to end.
 
 ### AC7: complexity under 15 and coverage at or above baseline (changeset Task 2 acceptance; `.githooks/pre-commit`; `coverage-baseline.json` 99.5253%)
 
 - Every function in `zone.rs` is straight-line with at most two branches. `cargo clippy --all-targets -- -D warnings` stays clean.
 - `zone.rs` has no unexercised line: `resolve()` is called by every binary-level test. The CLI tests run in a subprocess, so `cargo llvm-cov` counts them only when instrumented binaries run them (the hook runs `cargo llvm-cov` over all tests and the spawned `mlm` is instrumented). `resolve()` is a three-line wrapper. If the coverage run still shows it uncovered, add one in-process unit test that calls `resolve()` and asserts only that it returns without panicking on this host.
-- The `Zone` arm of `ParseFailure::report` is covered by a unit test that captures nothing but checks `exit_code() == 1`, since `report` writes to the real stderr. If `report` takes no writer, the CLI tests cover it.
+- The `Zone` arm of `ParseFailure::report` is covered by Task 1's `usage_error_reports_a_provider_failure_first`, and by the CLI tests above.
 
 ## Verification commands
 
@@ -358,12 +364,12 @@ Ambiguities, settled:
 
 - The exact wording beyond spec §3.2's example is mine (table above). The spec says only "names `MLM_TZ` as the fix" and "names that variable and value".
 - "Etc/Unknown" as `MLM_TZ`: accepted (NOTES 181 F3).
-- A second provider call in `lone_week_id_failure`: harmless, because resolution is a pure function of static env.
+- Provider call count: Task 1 makes it at most one per `parse` (see Facts).
 
 Disagreements and gaps against the changeset plan and spec:
 
-- Contract 2 never says how the resolved zone reaches `dispatch`. If `parse` does not return it, `run` resolves twice (once through the parse path, once itself). That is correct but wasteful. Task 1 should say which. This plan works with either.
+- The resolved zone reaches `dispatch` through `parse`'s return value (Task 1 plan line 228). `run` resolves once.
 - Spec §3.2 says "`TZ`, in any form `jiff` reads" while the zone-file-path form is not covered by any new test. I did not add a TZif fixture because the behavior is jiff's.
 - Between Task 1 and Task 2 the unknown-`TZ` case is a silent UTC-ish fallback via `TimeZone::system()` (changeset plan risks already note this).
-- Tasks 2 and 3 can merge in either order, but until Task 3 lands `tests/ascii_sweep.rs` and `tests/e6_db_failure.rs` pin no zone (`tests/ascii_sweep.rs:18-22`). On a host with no zone they fail with the new error after Task 2. This repeats the review's F7 and is not new.
+- Task 3 merges before Task 2, per the changeset plan (lines 126-128). Until Task 3 lands, `tests/ascii_sweep.rs` and `tests/e6_db_failure.rs` pin no zone (`tests/ascii_sweep.rs:18-22`), and on a host with no zone they would fail with the new error after Task 2. This repeats the review's F7 and is not new.
 - Value echo: the error echoes a user-typed value to stderr. That is the stated design (NOTES 181 G4).

@@ -7,7 +7,7 @@ content to anchor on, not just the line.
 ## Read
 
 - `AGENTS.md`
-- `docs/dev/plans/jiff-migration-plan.md` (Task 3 at 279-310, contracts at 129-158)
+- `docs/dev/plans/jiff-migration-plan.md` (Task 3 at 283-314, contracts at 130-160)
 - `docs/dev/specs/2026-11-25-jiff-migration.md` (§3.2, §4, §5)
 - `docs/dev/plans/reports/jiff-migration-plan-review.md` (F4, F7, F8)
 - `docs/dev/NOTES.md` entries 180-183
@@ -19,9 +19,9 @@ content to anchor on, not just the line.
   `.github/workflows/ci.yml`
 - `jiff-1.0.2` registry source: `src/tz/system/mod.rs` 165-260, `Cargo.toml`
   default features and the Windows target dependency
-- Sibling plans: `docs/dev/plans/jiff-migration-task-1-swap.md` and
-  `jiff-migration-task-2-*.md` do not exist yet. Assumptions are recorded under
-  "Assumptions about Task 1".
+- Sibling plan: `docs/dev/plans/jiff-migration-task-1-swap.md` (the
+  test-file type edits this task builds on are in its `tests/` section and
+  handoff list). Assumptions are recorded under "Assumptions about Task 1".
 
 ## Scope
 
@@ -184,7 +184,7 @@ Before editing, run these in the Task 3 worktree to refresh line numbers:
 
 ```sh
 grep -n 'CARGO_BIN_EXE_mlm' tests/*.rs
-grep -n -i 'chrono' tests/*.rs
+grep -rnE '\bchrono(_tz|-tz)?\b' tests
 grep -n 'ignore\|cfg_attr' tests/status_cli.rs
 ```
 
@@ -285,7 +285,7 @@ Add both lines after `.env("MLM_DB_PATH", db_path)` in `mlm`:
 
 ### 5. Comment-only `chrono` sweep
 
-After steps 1-4, `grep -n -i 'chrono' tests/*.rs` must show only hits that
+After steps 1-4, `grep -rnE '\bchrono(_tz|-tz)?\b' tests` must show only hits that
 Task 1 left as code (there should be none, since Task 1 removed them). If any
 comment-only hit remains in a file Task 3 owns, rewrite it to name the
 behavior without `chrono` ("the local zone", "a civil date") or delete it.
@@ -341,13 +341,14 @@ greps and running the existing suite.
 
   Expected: green, identical to a clean-environment run. Before the fix, an
   unknown `MLM_TZ` would fail all non-`--help` runs.
-- Merge-order note: if Task 2 merges before Task 3, `ascii_sweep` and
-  `e6_db_failure` run on the host zone in the gap, and they fail on a host with
-  no usable zone. Prefer merging Task 3 first, or both in one gate.
+- Merge-order note: Task 3 merges first, as the changeset plan states
+  (lines 126-128). If Task 2 merged first, `ascii_sweep` and `e6_db_failure`
+  would run on the host zone in the gap, and they would fail on a host with
+  no usable zone.
 
 ### AC2. `chrono` comments in `tests/` rewritten (spec §5)
 
-- `grep -n -i chrono tests/*.rs` returns nothing in the Task 3 worktree, taken
+- `grep -rnE '\bchrono(_tz|-tz)?\b' tests` returns nothing in the Task 3 worktree, taken
   on top of Task 1's merge.
 - Read the `status_cli.rs` doc comments once for sense after the edits.
 
@@ -388,11 +389,10 @@ greps and running the existing suite.
   rewrite the `status_cli.rs` `ignore` reason or doc comment. The steps are
   written to survive that. If Task 1's merged text differs, Task 3 replaces by
   content.
-- **Merge order.** The changeset plan says order does not matter. After
-  Task 2 alone, `ascii_sweep` and `e6_db_failure` read the host zone and fail
-  on a host without one (F7). The gate runs after both merge, so this only
-  matters if someone releases or runs CI in the gap. Suggest merging Task 3
-  before or with Task 2. This is a mild disagreement with plan line 126-127.
+- **Merge order.** Task 3 merges first, per the changeset plan (lines
+  126-128). After Task 2 alone, `ascii_sweep` and `e6_db_failure` would read
+  the host zone and fail on a host without one (F7), so Task 2 must not merge
+  ahead of Task 3.
 - **`TZ=UTC` on Windows in the unpinned files.** `ascii_sweep` and
   `e6_db_failure` now run on Windows with `TZ=UTC`, resolved through jiff's
   bundled database. That is how the other 11 files already run on Windows

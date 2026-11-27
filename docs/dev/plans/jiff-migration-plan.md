@@ -123,8 +123,9 @@ Task 1 ---+--> Task 2 (zone resolution, feat:) ------+--> coordinator docs
 - Task 3 lands after the swap because it edits the same test files the
   swap rewrites, and its Windows un-ignore only holds once `jiff` reads
   `TZ`.
-- Merge order between 2 and 3 does not matter. Their files never overlap, so
-  each rebases cleanly on the others.
+- Tasks 2 and 3 run in parallel, and Task 3 merges first. Their files
+  never overlap, but Task 2's tests assume the existing harnesses
+  already strip `MLM_TZ`.
 
 ## Interface contracts to pin before opening worktrees
 
@@ -163,7 +164,8 @@ from them.
 **Spec**: §1, §3.1, §3.3, §3.4, §4 (zone tests, suite as oracle, edge
 tests), §5 (comments).
 
-**Commits**: `refactor:` subjects (e.g. replace chrono with jiff), as
+**Commits**: `refactor:` subjects (e.g. replace chrono with jiff), or
+`build:` and `test:` where a step only changes dependencies or tests, as
 many as the implementer needs, each passing the full gate. The §3.3
 edges land with the port, because the port of the week end and the day
 start forces a behavior there anyway. The coordinator writes the edges'
@@ -317,7 +319,11 @@ After Tasks 2-3 merge: update SPEC.md §2.1 and week-id section, README.md
 (`MLM_TZ` next to `MLM_DB_PATH`, Stack list), NOTES.md, and the v0.6.0
 changelog lines for `MLM_TZ`, Windows `TZ`, the zone error and the
 dependency switch (spec §5). Run `cargo deny --locked check advisories
-licenses` once more on the merged tree.
+licenses` once more on the merged tree. Update AGENTS.md's Layout for
+`src/zone.rs` and `src/test_support.rs`.
+
+Each task's commits may ratchet `coverage-baseline.json` through the
+hook. On a merge conflict in that file, keep the higher value.
 
 ## Open risks / ambiguities
 
