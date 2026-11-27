@@ -3,6 +3,8 @@
 Changeset plan: `docs/dev/plans/jiff-migration-plan.md` (Task 1 at lines 160-230, contracts at 129-158).
 Spec: `docs/dev/specs/2026-11-25-jiff-migration.md` §1, §3.1, §3.3, §3.4, §4, §5.
 
+Revised for NOTES entry 184 (spec §3.3 amended). `WEEK_ID` and `MONTH` stop at year 9998, so week 9999-52, five-day week rows, `Vec` week rows, the `Timestamp::MAX` fallbacks and the bridge code for the year-9999 edge are gone. `DATE` keeps 1000-9999. The year-9999 audit is under "Year-9999 DATE audit" in the risks section.
+
 All line numbers below are at `001e4e7`, before any edit. They shift as the steps land, so each step names the code to anchor on.
 
 I could not run a scratch program (the sandbox wrapper was refused twice by the auto-mode classifier). Every jiff claim comes from reading the jiff 1.0.2 source and is cited. Items that need a runtime check are collected under "Unverified at runtime" in the risks section, and the implementer runs them first.
@@ -64,7 +66,7 @@ Boundary rows with Task 3 in `tests/status_cli.rs`:
 - The zone is ambient `Local` in `render::local_time` (`render.rs:147-149`), `commands::punch_list_text` (`:202`), `commands::delete_punch` (`:353`), `commands::punch` (`:408`), `status::est_eod` (`:369`), `anomalies::local_midnight` (`:381`), and `cli.rs:385, 398`. It is a generic `Tz: TimeZone` in `storage.rs:196, 227, 246, 264, 340` and `commands.rs:247`.
 - `storage::real_instant` (`storage.rs:227-240`) filters chrono's candidates by reading each back in `tz`, which is the Unix `Local` quirk workaround. `to_utc_and_date` (`:196-221`) zeroes seconds, resolves, and re-derives `date` from the instant.
 - `StorageError::NonexistentLocalTime { local: NaiveDateTime }` formats `{local}` (`storage.rs:147, 167-170`). Pinned by `tests/panic_fixes_cli.rs:476-481` as `error: local time 2026-03-29 02:30:00 does not exist (spring-forward DST gap)`.
-- `date.rs` is the only home of week and month math. Range ends are asserted at `Month::last_day` (`:453-462`, builds 10000-01-01 for `9999-12`) and `WeekId::end` (`:337-339`, `start + 6 days`, 10000-01-02 for `9999-52`).
+- `date.rs` is the only home of week and month math. Range ends are computed at `Month::last_day` (`:453-462`, builds the next month's 1st) and `WeekId::end` (`:337-339`, `start + 6 days`). Both reached year 10000 for `9999-12` and `9999-52`. `MAX_YEAR = 9999` (`date.rs:240`) caps `WeekId::new` (`:267`), `Month::new` (`:440`, with a floor of year 0) and the `WeekId::next` assert (`:366`). `WeekId::dates` returns `[NaiveDate; 7]` (`:347`).
 - `succ_opt().unwrap_or(x)` saturation sites: `history.rs:44-46, 119-120`, `commands.rs:126-127`, `anomalies.rs:364, 388`, `carry_scan.rs:28` (`pred_opt()?`).
 - `anomalies::local_midnight` (`:379-385`) returns the naive midnight read as UTC when chrono finds no candidate.
 - `main::minute_floor` (`main.rs:48-54`) floors in UTC and converts. Its tests (`:164-185`) assert `naive_local().to_string()` and the offset in seconds.
@@ -93,7 +95,7 @@ The zoned type is `jiff::ZonedDateTime` in 1.0.2, not `Zoned` (`lib.rs:767-782` 
 | `Weekday::{Monday..Sunday}`, `to_monday_one_offset() -> i8` | `civil/weekday.rs:88-96, 255` |
 | `Span::new().try_days(i64) -> Result`, `days(i64)` panics outside +-7,304,484, `get_days() -> i32` | `span.rs:784-788, 952, 1169` |
 | `Timestamp::{now, from_second, as_second, MIN, MAX, duration_since, checked_add, strftime}`, `Timestamp - Timestamp` is a `SignedDuration`, `FromStr` parses RFC 3339 | `timestamp.rs:334-391, 583, 932, 1445, 1922, 2183, 2357, 2460-2468` |
-| `Timestamp::MAX` is the instant that reads 9999-12-31T23:59:59 at the largest offset, so about 9999-12-30T21:59Z. A UTC midnight on 9999-12-31 does not fit | `timestamp.rs:334-353` |
+| `Timestamp::MAX` is the instant that reads 9999-12-31T23:59:59 at the largest offset, so about 9999-12-30T21:59Z. A UTC midnight on 9999-12-31 does not fit. No `DATE` that a command accepts reaches that instant (see "Year-9999 DATE audit") | `timestamp.rs:334-353` |
 | `Timestamp::to_zoned_datetime(TimeZone)`, `ZonedDateTime::new(Timestamp, TimeZone)`, `ZonedDateTime::{date, time, datetime, timestamp, time_zone, offset}` | `timestamp.rs:1323`, `zoned.rs:525, 700, 1953-2010, 2090` |
 | `SignedDuration::{as_mins, as_hours, from_mins, from_hours}`, `as_mins` truncates toward zero like chrono's `num_minutes` | `signed_duration.rs:750, 784, 1879, 1895-1903` |
 | `TimeZone::{UTC, posix, system, try_system, get}`; `TimeZone` is `Clone + Eq + PartialEq` | `tz/timezone.rs:259, 268, 334, 400, 439, 515` |
@@ -113,7 +115,7 @@ The zoned type is `jiff::ZonedDateTime` in 1.0.2, not `Zoned` (`lib.rs:767-782` 
 
 ### Verdict on the changeset plan's suggested order
 
-The plan (line 170-172) suggests "make the zone concrete while still on chrono, then swap dates, then instants, zone and clock, then pin the edges". The first step cannot be built. `storage.rs` is generic over `Tz: TimeZone` because the code passes `Local`, `chrono_tz::Tz` and `Utc`, which are three unrelated types. Making that concrete on chrono needs a wrapper enum, and the enum is thrown away one step later. The rest of the order is sound with one change. The edge behavior splits by type, so the 9999-52 end belongs with the date step, and only the gap-midnight rule belongs with the instant step.
+The plan (line 170-172) suggests "make the zone concrete while still on chrono, then swap dates, then instants, zone and clock, then pin the edges". The first step cannot be built. `storage.rs` is generic over `Tz: TimeZone` because the code passes `Local`, `chrono_tz::Tz` and `Utc`, which are three unrelated types. Making that concrete on chrono needs a wrapper enum, and the enum is thrown away one step later. The rest of the order is sound with one change. The edge behavior splits by type, so the year-9998 cap belongs with the date step, and only the gap-midnight rule belongs with the instant step.
 
 ### Replacement, four commits
 
@@ -122,7 +124,7 @@ Each commit builds, passes `cargo fmt --check`, `cargo test`, `cargo clippy --al
 | # | Subject | Content | Chrono left afterward |
 |---|---|---|---|
 | 1 | `build: add jiff 1 and bump env_logger` | `jiff = "1.0.2"`, `env_logger = "0.11.12"`, lock regenerated. No source change. | all of it |
-| 2 | `refactor: use jiff civil dates and times` | `Date`/`Time` replace `NaiveDate`/`NaiveTime` in every signature, test and example. `WeekId`/`Month` math moves to jiff with the 9999-52 end and the checked offsets. `src/bridge.rs` converts at about ten boundary sites. | instants (`DateTime<Utc>`), "now" (`DateTime<Local>`), the generic zone, `Utc::now` in `main` |
+| 2 | `refactor: use jiff civil dates and times` | `Date`/`Time` replace `NaiveDate`/`NaiveTime` in every signature, test and example. `WeekId`/`Month` math moves to jiff with the year-9998 cap and the checked offsets. `src/bridge.rs` converts at about ten boundary sites. | instants (`DateTime<Utc>`), "now" (`DateTime<Local>`), the generic zone, `Utc::now` in `main` |
 | 3 | `refactor: use jiff instants, zones and clock` | `Timestamp`, `ZonedDateTime`, `TimeZone`. Contracts 1-4. Gap-midnight rule. `bridge.rs`, `chrono` and `chrono-tz` removed. `cargo deny` clean. | none |
 | 4 | `test: add edge-case CLI tests for jiff migration` | `tests/edge_cases_cli.rs` | none |
 
@@ -184,8 +186,8 @@ pub fn parse_week_id(s: &str, today: Date) -> Result<WeekId, DateWeekError>;
 pub fn parse_month(s: &str, today: Date) -> Result<Month, DateWeekError>;
 impl WeekId {
     pub fn from_date(date: Date) -> Self;   pub fn current(today: Date) -> Self;
-    pub fn start(self) -> Date;             pub fn end(self) -> Date;      // end clamps to Date::MAX
-    pub fn span(self) -> (Date, Date);      pub fn dates(self) -> Vec<Date>; // 5 dates for 9999-52
+    pub fn start(self) -> Date;             pub fn end(self) -> Date;
+    pub fn span(self) -> (Date, Date);      pub fn dates(self) -> [Date; 7];
     pub fn contains(self, date: Date) -> bool;
 }
 impl Month { pub fn first_day(self) -> Date; pub fn last_day(self) -> Date; pub fn span(self) -> (Date, Date); }
@@ -204,7 +206,7 @@ pub fn run<W: Write>(conn: &Connection, today: Date, args: &WeekTargetArgs, out:
 pub fn run_notes<W: Write>(conn: &Connection, today: Date, args: &ExportNotesArgs, out: &mut W) -> anyhow::Result<()>;
 ```
 
-`WeekView.rows` becomes `Vec<WeekRow>` (see "Edge rows" for why).
+`WeekView.rows` stays `[WeekRow; 7]`.
 
 ### Contract 2, zone provision
 
@@ -309,7 +311,7 @@ Owned by Task 2. This task only supplies `ParseFailure::Zone(anyhow::Error)`.
 
 ### Contract 6, edge behavior
 
-- `WeekId` for 9999-52 ends on 9999-12-31 in every path (`end`, `span`, `dates`, `history::read_range`, `week_view`, `export`, `carry_scan`, `status`, `week target`). `Month` 9999-12 is unchanged.
+- `WEEK_ID` and `MONTH` accept years 1000-9998 (`MONTH` keeps its floor of year 0). A year-9999 id or month gets the existing out-of-range error for its kind: `invalid WEEK_ID "9999-01": week number must be 1 or greater` and `invalid MONTH "9999-12": month must be 1-12`. A week always has seven dates and `WeekView.rows` stays `[WeekRow; 7]`. `DATE` keeps 1000-9999.
 - `local_midnight` returns the gap's end for a skipped midnight and the first pass for a repeated one.
 - Tasks 2 and 3 rely on both and do not re-test them.
 
@@ -373,14 +375,14 @@ Owned by Task 2. This task only supplies `ParseFailure::Zone(anyhow::Error)`.
 
 ## Where jiff differs
 
-1. Range. `Date` spans -9999-01-01 to 9999-12-31 (`civil/date.rs:1020-1035` doc, `iso_week_date.rs:213-218`). `Date::MAX` is Friday 9999-12-31, so week 9999-52 holds five dates. chrono reached 10000-01-02. `Timestamp::MAX` is about 9999-12-30T21:59Z, so a UTC midnight on 9999-12-31 is not an instant. Any code that turns a date into an instant needs a failure path for the last day.
+1. Range. `Date` spans -9999-01-01 to 9999-12-31 (`civil/date.rs:1020-1035` doc, `iso_week_date.rs:213-218`). `Date::MAX` is Friday 9999-12-31, so week 9999-52 would hold five dates. The year-9998 cap keeps every accepted week id and month a year inside that range, so week and month math needs no clamp. `Timestamp::MAX` is about 9999-12-30T21:59Z, so a UTC midnight on 9999-12-31 is not an instant. No command turns a year-9999 date into an instant (audit in the risks section).
 2. `tomorrow()` and `yesterday()` return `Result`, where chrono's `succ_opt` returned `Option`. The `.unwrap_or(date)` saturation sites keep working with `Result::unwrap_or`.
 3. Gap and fold. `AmbiguousTimestamp::earlier()`, `later()` and `compatible()` never fail on a gap. `earlier()` on a gap returns the `after`-offset reading (`ambiguous.rs:546-552`), a shifted time. `TimeZone::to_timestamp` is `compatible()`. mlm therefore matches `AmbiguousOffset::Gap` itself and returns an error (spec §3.1). A fold takes `before`, the earlier pass (`ambiguous.rs:159-200`).
 4. Display. `civil::DateTime` prints `2026-03-29T02:30:00`, chrono printed a space. The gap error text uses an explicit format. `Date` Display (`2026-03-29`) and `Time` Display (`02:30:00`) match chrono. The example's `{stray_time}` is a dev tool and still prints `HH:MM:SS`. Audit every `{}`, `{:?}` and `to_string()` of a date or time value (a grep is in step 3).
 5. Checked arithmetic. `Date + Span`, `Date - Span` and `Timestamp + SignedDuration` panic on overflow. `Span::days(i64)` panics outside +-7,304,484 days (`span.rs:784-788`). Production code uses `try_days`, `checked_*` or `saturating_*`.
-6. ISO week API. `ISOWeekDate::new` takes `i16` and `i8`. `new(9999, 52, Saturday)` is an error, so `WeekId::end` clamps instead of calling it.
+6. ISO week API. `ISOWeekDate::new` takes `i16` and `i8`. `WeekId::start` calls it with `Weekday::Monday` for years 1000-9998, which always succeeds.
 7. Parsing of stored values. `strptime("%Y-%m-%d")` is as lenient as chrono's `parse_from_str` (unpadded `%m`/`%d`, leading whitespace, `+`/`-` year sign: `parse.rs:747-759, 860-905`), and rejects trailing input. `s.parse::<Timestamp>()` needs an offset or `Z` and accepts RFC 3339 shapes. A hand-edited row of an unusual shape may differ at the margin. Spec round-1 F5 and NOTES 180 dropped hand-edited rows, so no behavior is pinned there. Rows mlm wrote parse in both. Argument parsing (`parse_date`, `parse_time`, `parse_duration`) is hand-written and does not change.
-8. Integer widths. Years are `i16`, months and days `i8`. `WeekId` and `Month` keep their `i32` and `u32` public fields and convert at the jiff boundary, because the invariants cap them at 9999 and 12.
+8. Integer widths. Years are `i16`, months and days `i8`. `WeekId` and `Month` keep their `i32` and `u32` public fields and convert at the jiff boundary, because the invariants cap them at 9998 and 12.
 9. `ZonedDateTime` is not `Copy`. The old `DateTime<Local>` was, so signatures move to `&ZonedDateTime`.
 10. `%Y` pads to four digits, so `0999-12-30` (the start of ISO week 1000-01) prints as before.
 11. `TimeZone::system()` returns an unknown zone (UTC-like) on failure and logs only when jiff's `logging` feature is on (it is off). `try_system()` returns the error. Task 1 uses the former, Task 2 the latter.
@@ -438,7 +440,7 @@ pub(crate) fn naive_time(t: Time) -> NaiveTime {
 }
 ```
 
-One unit test round-trips a date, a time and `Date::MAX` in `bridge.rs`.
+One unit test round-trips a date and a time in `bridge.rs`.
 
 ### Boundary sites that call the bridge in step 2
 
@@ -469,15 +471,17 @@ fn t(h: u32, m: u32) -> Time { Time::new(h as i8, m as i8, 0, 0).expect("test fi
 - `parse_date`: parse `s[0..4]` as `i16`, the month and day slices as `i8`, then `Date::new(year, month, day).map_err(|_| err(Cause::NoSuchCalendarDate))`. Digits are capped at four and two, so the widths fit.
 - `resolve_date`: keep the `u64` parse (a failure is `OutOfRange`) and the `n == 0` shape error. Replace `checked_sub_days` with `i64::try_from(n).ok().and_then(|n| Span::new().try_days(n).ok()).and_then(|span| today.checked_sub(span).ok()).ok_or_else(|| err(Cause::OutOfRange))?`. Compare `i32::from(resolved.year())` with `MIN_YEAR..=MAX_YEAR`. Every unrepresentable result takes the same `OutOfRange` cause and the same text as before.
 - `format_date`: `d.strftime("%Y-%m-%d").to_string()`. `format_weekday_full` and `weekday_abbrev` match `Weekday::Monday..Sunday`.
-- `iso_weeks_in_year(iso_year: i32) -> u32`: `Date::new(iso_year as i16, 12, 28).expect("December 28 exists in every year in range").iso_week_date().week() as u32`. Callers cap the year at 1000..=9999 first.
+- `iso_weeks_in_year(iso_year: i32) -> u32`: `Date::new(iso_year as i16, 12, 28).expect("December 28 exists in every year in range").iso_week_date().week() as u32`. Callers cap the year first (`WeekId::new` at 1000..=9998, `WeekId::next` after a rollover at 9998).
 - `WeekId::from_date`: `let iso = date.iso_week_date(); Self { iso_year: i32::from(iso.year()), week: iso.week() as u8 }`.
 - `WeekId::start`: `ISOWeekDate::new(self.iso_year as i16, self.week as i8, Weekday::Monday).expect(..).date()`.
-- `WeekId::end`: `self.start().checked_add(Span::new().days(6)).unwrap_or(Date::MAX)`. The only failing start is 9999-12-27 and the result is 9999-12-31 (Contract 6).
-- `WeekId::dates() -> Vec<Date>`: `(0..7).map_while(|i| start.checked_add(Span::new().days(i)).ok()).collect()`. Seven dates for every week except 9999-52, which gets five.
-- `Month::first_day`: `Date::new(self.year as i16, self.month as i8, 1).expect(..)`. `Month::last_day`: `self.first_day().last_of_month()`. The `(year + 1, 1)` rollover is gone, so `9999-12` ends on 9999-12-31 without building year 10000.
-- `parse_week_id`: bare `WW` uses `i32::from(today.iso_week_date().year())`. `parse_month`: bare `MM` uses `i32::from(today.year())`.
-- `resolve_week_offset`: `n.checked_mul(7).and_then(|days| i64::try_from(days).ok()).and_then(|days| Span::new().try_days(days).ok()).and_then(|span| today.checked_sub(span).ok()).ok_or_else(out_of_range)?`, then `if i32::from(resolved.iso_week_date().year()) < MIN_YEAR`.
+- Year cap: add `const MAX_PERIOD_YEAR: i32 = 9998;` next to `MIN_YEAR` and `MAX_YEAR` (`MAX_YEAR` stays 9999 and still bounds `parse_date` and `resolve_date`). `WeekId::new` checks `(MIN_YEAR..=MAX_PERIOD_YEAR)`, and `Month::new` checks `(0..=MAX_PERIOD_YEAR)`. Both keep `Cause::OutOfRange`, so the texts are the existing ones (`week number must be 1 or greater`, `month must be 1-12`). The `WeekId::next` assert compares with `MAX_PERIOD_YEAR` and its message names it. The `WeekId` and `Month` invariant doc comments say 9998.
+- `WeekId::end`: `self.start().checked_add(Span::new().days(6)).expect("a week below year 9999 ends inside jiff's date range")`. No clamp.
+- `WeekId::dates() -> [Date; 7]`: `std::array::from_fn(|i| start.checked_add(Span::new().days(i as i64)).expect("a week below year 9999 lies inside jiff's date range"))`. The signature and the "exactly 7 rows" doc comment (`date.rs:346`) stay.
+- `Month::first_day`: `Date::new(self.year as i16, self.month as i8, 1).expect(..)`. `Month::last_day`: `self.first_day().last_of_month()`. The `(year + 1, 1)` rollover is gone.
+- `parse_week_id`: bare `WW` uses `i32::from(today.iso_week_date().year())`. `parse_month`: bare `MM` uses `i32::from(today.year())`. Both reach the capped constructors, so a bare id on a clock in year 9999 gets the same out-of-range error.
+- `resolve_week_offset`: `n.checked_mul(7).and_then(|days| i64::try_from(days).ok()).and_then(|days| Span::new().try_days(days).ok()).and_then(|span| today.checked_sub(span).ok()).ok_or_else(out_of_range)?`, then `if !(MIN_YEAR..=MAX_PERIOD_YEAR).contains(&i32::from(resolved.iso_week_date().year()))` returns `out_of_range()`. The upper bound only matters for a clock in year 9999, and it keeps the "no `WeekId` above 9998 from parsing" invariant on the `-N` path (`from_date` does not check). `resolve_month_offset` goes through `Month::new` and needs no edit.
 - `resolve_month_offset`: `i64::from(today.year()) * 12 + i64::from(today.month()) - 1`.
+- Doc comments that state the year domain follow the cap: `date.rs:30` (the `OutOfRange` cause doc), `:256` (`WeekId` invariant) and `:429-430` (`Month` invariant) say 9998 for week ids and months. `:174` (the `parse_date` comment) and `resolve_date`'s check keep 1000..=9999.
 - Comments at `date.rs:164, 657, 1405, 1417, 1549` that name chrono are rewritten (for example "past jiff's date range" and "not a date jiff can represent"). Test `T19` keeps its input and drops the chrono clause.
 
 `src/time.rs`: `parse_time` ends with `Time::new(hour as i8, minute as i8, 0, 0).map_err(|_| TimeParseError::OutOfRange { input: input.to_string(), hour, minute })`. The parsed hour and minute are at most 99, so the casts cannot wrap. `24:00` and `23:60` fail in `Time::new`, as before. Test helper `t` as above.
@@ -490,7 +494,7 @@ fn t(h: u32, m: u32) -> Time { Time::new(h as i8, m as i8, 0, 0).expect("test fi
 
 `src/anomalies.rs`: every `NaiveDate` and `NaiveTime` field and parameter becomes `Date` and `Time`. `date.pred_opt()` becomes `date.yesterday().ok()`, `date.succ_opt()` becomes `date.tomorrow().ok()`. `day_end` is `local_midnight(date.tomorrow().unwrap_or(date))`.
 
-`src/history.rs`: `PunchBuckets` keys are `Date`. `trio` uses `.yesterday().ok().map_or(&[], ..)`. `read_range` uses `start.yesterday().unwrap_or(start)` and `end.tomorrow().unwrap_or(end)`. With `end` clamped at `Date::MAX` the second call saturates, which is the old saturation behavior.
+`src/history.rs`: `PunchBuckets` keys are `Date`. `trio` uses `.yesterday().ok().map_or(&[], ..)`. `read_range` uses `start.yesterday().unwrap_or(start)` and `end.tomorrow().unwrap_or(end)`. These two `unwrap_or` calls are the existing `succ_opt().unwrap_or(..)` and `pred_opt().unwrap_or(..)` saturation, translated one for one. No input reaches them now, because `end` is a week end of year 9998 or earlier.
 
 `src/carry_scan.rs`: `let last = shown.start().yesterday().ok()?;`.
 
@@ -500,7 +504,7 @@ fn t(h: u32, m: u32) -> Time { Time::new(h as i8, m as i8, 0, 0).expect("test fi
 
 `src/commands.rs`: `Date` and `Time` in all signatures, `orphaned_end_times` uses `date.yesterday().unwrap_or(date)` and `date.tomorrow().unwrap_or(date)`. `punch_recreate_line<Tz: chrono::TimeZone>` stays generic in this commit and returns the time through the bridge.
 
-`src/week_view.rs`: `build_rows_from(dates: &[Date], buckets, today: Date, now_utc: DateTime<Utc>, overnight: Option<Date>) -> Vec<WeekRow>`. `WeekView.rows: Vec<WeekRow>` and `overnight_last_week: Option<Date>`. `attach_notes(rows: &mut [WeekRow], dates: &[Date], notes)`. `monday_overnight` takes `Date`. Fixtures that built `[WeekRow; 7]` now pass `rows: Vec::from(rows)` or `rows.into()`. Six fixtures at `week_view.rs:378-549`. `WEEKDAY_ABBREVS[i]` is indexed per row, which already works for five rows.
+`src/week_view.rs`: `build_rows_from(dates: [Date; 7], buckets, today: Date, now_utc: DateTime<Utc>, overnight: Option<Date>) -> [WeekRow; 7]`. `WeekView.rows` stays `[WeekRow; 7]` and `overnight_last_week` becomes `Option<Date>`. `attach_notes(rows: &mut [WeekRow; 7], dates: [Date; 7], notes)`. `monday_overnight` takes `Date`. The six `WeekView` fixtures (`week_view.rs:378-549`) change only in their date and time types, since `rows` keeps its array type.
 
 `src/week_target.rs`, `src/export.rs`: `today: Date`, `Date` in the returned tuple. `resolve_range`'s `span()` calls are unchanged in shape.
 
@@ -547,18 +551,22 @@ Unit tests, named so the report can cite them:
 
 | Module | Test | Asserts |
 |---|---|---|
-| `date.rs` | `week_9999_52_ends_on_the_last_date` | `wk(9999, 52).end() == d(9999, 12, 31)`, `span() == (d(9999, 12, 27), d(9999, 12, 31))`, `start()` is a Monday |
-| `date.rs` | `week_9999_52_has_five_dates` | `dates()` is 9999-12-27 through 9999-12-31, length 5. `wk(9999, 51).dates().len() == 7` |
-| `date.rs` | `week_9999_52_is_reachable_from_dates_and_ids` | `WeekId::from_date(d(9999, 12, 31)) == wk(9999, 52)`, `contains(d(9999,12,31))`, `wk(9999, 51).next() == wk(9999, 52)`, `parse_week_id("9999-52", TODAY())` is `Ok`, `"9999-53"` keeps `NoSuchIsoWeek { 9999, 52 }` |
-| `date.rs` | `month_9999_12_still_spans_the_full_month` | `Month::new(9999, 12, ..)` span is `(9999-12-01, 9999-12-31)` (the existing `month_span_follows_the_calendar` row stays) |
+| `date.rs` | `week_id_year_cap_is_9998` | `parse_week_id("9998-52", TODAY())` and `WeekId::new(9998, 52, "x")` are `Ok`. `parse_week_id` of `"9999-01"`, `"9999-52"` and `"9999-53"` is `week_err(input, Cause::OutOfRange)` (the year check runs before the week-count check, so `9999-53` is not `NoSuchIsoWeek`). `WeekId::new(10000, 1, "x")` is `OutOfRange`. The Display of the `9999-01` error is `invalid WEEK_ID "9999-01": week number must be 1 or greater`. `parse_week_id("0999-52", TODAY())` still gives the same cause (the floor is untouched) |
+| `date.rs` | `month_year_cap_is_9998` | `parse_month("9998-12", TODAY())` is `Ok(mo(9998, 12))`. `parse_month("9999-12", TODAY())` and `parse_month("9999-01", TODAY())` are `month_err(input, Cause::OutOfRange)`. `Month::new(9999, 1, "x")` is `OutOfRange`. The Display of the `9999-12` error is `invalid MONTH "9999-12": month must be 1-12` |
+| `date.rs` | `last_accepted_week_and_month_have_full_spans` | 9998 is a 53-week year (9998-12-31 is a Thursday), so the last accepted week is `9998-53`. `parse_week_id("9998-53", TODAY())` is `Ok`. `wk(9998, 53).dates()` is seven dates, 9998-12-28 through 9999-01-03, and `span() == (d(9998, 12, 28), d(9999, 1, 3))`. `WeekId::from_date(d(9999, 1, 3)) == wk(9998, 53)`. `mo(9998, 12).span() == (d(9998, 12, 1), d(9998, 12, 31))`. The last week reaches three dates of year 9999, which sit well inside jiff's range |
+| `date.rs` | `week_range_never_steps_past_the_cap` | `week_range(wk(9998, 52), wk(9998, 53)).count() == 2`. The iterator stops at `to` without calling `next` on `wk(9998, 53)`, which would assert at year 9999 |
+| `date.rs` | `relative_week_from_a_year_9999_clock_stops_at_the_cap` | with `today = d(9999, 12, 20)` (week 9999-51), `parse_week_id("-50", today)` is `week_err("-50", Cause::OffsetOutOfRange)` (lands in 9999-01) and `"-51"` is `Ok(wk(9998, 53))`. This pins the upper bound added to `resolve_week_offset` |
 | `date.rs` | `relative_date_offsets_at_the_span_and_date_limits_are_out_of_range` | `resolve_date` for `-7304484` (inside `Span`, outside `Date`), `-7304485` (outside `Span`), `-9223372036854775807`, `-9223372036854775808` (outside `i64`) all give `Cause::OutOfRange` with no panic. `parse_week_id` for `-1043497` (7,304,479 days, inside `Span`) and `-1043499` (7,304,493 days) give `OffsetOutOfRange` |
-| `history.rs` | `load_history_for_the_last_week_does_not_panic` | `load_history(conn, wk(9999, 52), d(9999, 12, 31), now)` on an empty db and with punches on 9999-12-30 returns `Ok`, and `read_range(wk(9999,52), wk(9999,52))` ends at `d(9999,12,31)` |
-| `week_view.rs` | `week_9999_52_renders_five_rows` | `build_week_view` for the week with `now` Local at 9999-12-30 12:00 returns five rows, `span_end_display == "9999-12-31"`, and `render_week` does not panic and prints no `Sat` or `Sun` row |
-| `week_target.rs` | `target_for_the_last_week_is_accepted` | `apply` with token `9999-52` and `40h` returns the echo line |
-| `export.rs` | `last_week_and_last_month_ranges` | `resolve_range` for `--week 9999-52` is `(9999-12-27, 9999-12-31)`, for `--month 9999-12` is `(9999-12-01, 9999-12-31)` |
-| `carry_scan.rs` | `carry_scan_for_the_last_week_does_not_panic` | an anomalous date in 9999-51 and `shown = wk(9999, 52)` gives a marker for `wk(9999, 51)` |
+| `export.rs` | `year_9999_week_and_month_are_rejected` | `resolve_range` for `--week 9999-01` and `--month 9999-12` is `Err` with the `OutOfRange` cause for `WeekId` and `Month`. `--date 9999-12-31` is `Ok((d(9999,12,31), d(9999,12,31)))` (a `DATE` keeps year 9999) |
+| `week_target.rs` | `target_for_a_year_9999_week_is_rejected` | `apply` with token `9999-01` and `40h` returns the week id's out-of-range error and writes no row |
 
-The `status` path for 9999-52 needs a jiff clock and lands in step 3.
+Existing assertions that the cap forces to change (list them in the completion report beside the AC3 exceptions):
+
+- `date.rs` `parse_month_accepts_any_four_digit_year`: the `9999-12` line becomes `Ok(mo(9998, 12))` (the `0000-01` line stays). Rename the test `parse_month_accepts_years_0_to_9998`.
+- `date.rs` `month_span_follows_the_calendar`: the `mo(9999, 12)` row becomes `(mo(9998, 12), (d(9998, 12, 1), d(9998, 12, 31)))`.
+- `date.rs` `month_new_rejects_a_year_outside_the_domain`: add `Month::new(9999, 1, "x")` as a third rejected input.
+
+No other test uses a year-9999 week or month (grep of `9999` in `src` finds `date.rs:1230, 1280` only, plus `DATE` values in `history.rs:311, 458`, which stay).
 
 ## Step 3, instants, zones and clock (commit 3)
 
@@ -588,7 +596,7 @@ pub fn floor_to_minute(instant: Timestamp) -> Timestamp {
 }
 ```
 
-The `unwrap_or` is on one line, so the coverage line count holds. A test passes `Timestamp::MIN`, whose floor is below the minimum, and expects `Timestamp::MIN` back. It also floors `2026-10-25T01:22:37.5Z` to `...01:22:00Z`.
+This fallback is not part of the year-9999 edge. Flooring only moves an instant down, so it can fail only for an instant within 59 seconds above `Timestamp::MIN`, and `Timestamp::MAX` floors fine. The `unwrap_or` is on one line, so the coverage line count holds. A test passes `Timestamp::MIN`, whose floor is below the minimum, and expects `Timestamp::MIN` back. It also floors `2026-10-25T01:22:37.5Z` to `...01:22:00Z`.
 
 `src/storage.rs`:
 
@@ -611,13 +619,14 @@ fn to_utc_and_date(local_date: Date, local_time: Time, tz: &TimeZone) -> Result<
 }
 
 /// The instant `local` names in `tz`. A repeated local time takes the earlier pass.
-/// `None` for a time skipped by a DST gap (§2.1), and for a time past the last
-/// representable instant.
+/// `None` for a time skipped by a DST gap (§2.1).
 fn real_instant(local: DateTime, tz: &TimeZone) -> Option<Timestamp> {
     let ambiguous = tz.to_ambiguous_timestamp(local);
     match ambiguous.offset() {
         AmbiguousOffset::Gap { .. } => None,
-        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => ambiguous.earlier().ok(),
+        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => {
+            Some(ambiguous.earlier().expect("a typed local time on an accepted date is a valid instant"))
+        }
     }
 }
 ```
@@ -663,24 +672,26 @@ fn latest_open_next(ctx: &DateContext, b: &DateBuckets<'_>, tz: &TimeZone) -> Op
 ```rust
 /// The first real instant of `date` in `tz`. A midnight skipped by a DST gap
 /// starts the day at the gap's end. A repeated midnight starts it at the first pass.
-/// A date whose midnight is past the last representable instant ends at that instant.
 fn local_midnight(date: Date, tz: &TimeZone) -> Timestamp {
     let midnight = date.to_datetime(Time::midnight());
     let ambiguous = tz.to_ambiguous_timestamp(midnight);
-    let start = match ambiguous.offset() {
+    match ambiguous.offset() {
         AmbiguousOffset::Gap { after, .. } => gap_end(tz, midnight, after),
-        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => ambiguous.earlier().ok(),
-    };
-    start.unwrap_or(Timestamp::MAX)
+        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => {
+            ambiguous.earlier().expect("midnight of a date up to today's is a valid instant")
+        }
+    }
 }
 
 /// The transition that ends the gap holding `midnight`. Reading `midnight` at the
 /// post-gap offset lands before the transition, so the next transition is the gap's end.
-fn gap_end(tz: &TimeZone, midnight: DateTime, after: Offset) -> Option<Timestamp> {
-    let before_gap = after.to_timestamp(midnight).ok()?;
-    tz.following(before_gap).next().map(|t| t.timestamp())
+fn gap_end(tz: &TimeZone, midnight: DateTime, after: Offset) -> Timestamp {
+    let before_gap = after.to_timestamp(midnight).expect("a gap's midnight is a valid instant");
+    tz.following(before_gap).next().expect("a gap ends at a transition").timestamp()
 }
 ```
+
+There is no `Timestamp::MAX` fallback. The `expect` calls can fail only for a midnight past `Timestamp::MAX` (a date on 9999-12-30 or 9999-12-31), and no accepted input reaches one (see "Year-9999 DATE audit"). `Date` does not go low enough to fail at `Timestamp::MIN`, because `DATE` starts at year 1000.
 
 Why this is correct. In a gap the local midnight `M` lies in `[T + before, T + after)`, where `T` is the transition instant. `M - after < T`, and `T` is the first transition after `M - after`. `compatible()` would return `M - before`, which is `T` plus the gap length and so not the first real instant when the gap starts before midnight (round-2 review F7). `day_end(date)` is `local_midnight(date.tomorrow().unwrap_or(date), tz)`.
 
@@ -701,11 +712,13 @@ fn entry_for_date(date: Date, age: i64, buckets: &PunchBuckets, today_has_punche
 `src/status.rs`: `resolve(date_arg, now: &ZonedDateTime, conn)` reads `let tz = now.time_zone();`, `let today = now.date();`, `let now_utc = now.timestamp();`. `build_stint_lines(day, age, tz)`, `receiving_suffix(ctx, punches, tz)`, `overnight_for(is_today, buckets, today, now_utc, tz)`, `est_eod(open, base_gap, gap_minutes, today, tz)`:
 
 ```rust
-let eod = tz.to_datetime(open.start.at_utc.checked_add(SignedDuration::from_mins(base_gap)).unwrap_or(open.start.at_utc));
+let eod = tz.to_datetime(
+    open.start.at_utc.checked_add(SignedDuration::from_mins(base_gap)).expect("a stored instant plus the remaining gap is a valid instant"),
+);
 EodState::At(eod.time(), EodDay::classify(today, eod.date()))
 ```
 
-The old code added minutes to a local-zone instant, which is an absolute-time add. This keeps that: add to the `Timestamp`, then convert. `compose_anomaly_lines` calls `facts.detail_lines(tz)`.
+The old code added minutes to a local-zone instant, which is an absolute-time add. This keeps that: add to the `Timestamp`, then convert. The `expect` fails only for an open start within the remaining gap of `Timestamp::MAX`, which needs a hand-edited row (risks, "Year-9999 DATE audit"). `compose_anomaly_lines` calls `facts.detail_lines(tz)`.
 
 `src/commands.rs`: signatures from contract 1, plus:
 
@@ -719,7 +732,7 @@ fn punch_recreate_line(p: &Punch, today: Date, tz: &TimeZone) -> String;   // no
 
 `punch` passes `now.time_zone()` and `now.timestamp()`, and the untyped time is `now.time()`. That time re-enters `to_utc_and_date`, which resolves a repeated hour to the earlier pass for the current time too (spec §3.1, `tests/panic_fixes_cli.rs:387-393`). The doc comment on `punch_recreate_line` loses its chrono and `Local` text and says a test can pass any `TimeZone`.
 
-`src/week_view.rs`: `build_rows_from(dates: &[Date], buckets, today: Date, now_utc: Timestamp, tz: &TimeZone, overnight: Option<Date>) -> Vec<WeekRow>`. `build_week_view(conn, week, now: &ZonedDateTime)`, `run(conn, now: &ZonedDateTime, args, out)`. The `#[cfg(test)] build_rows` helper gains `tz`.
+`src/week_view.rs`: `build_rows_from(dates: [Date; 7], buckets, today: Date, now_utc: Timestamp, tz: &TimeZone, overnight: Option<Date>) -> [WeekRow; 7]`. `build_week_view(conn, week, now: &ZonedDateTime)`, `run(conn, now: &ZonedDateTime, args, out)`. The `#[cfg(test)] build_rows` helper gains `tz`.
 
 `src/cli.rs` and `src/main.rs`: as in contract 2. `main.rs` tests port as follows:
 
@@ -763,17 +776,15 @@ Added:
 | `anomalies.rs` | `local_midnight_in_a_midnight_gap_is_the_gaps_end` | with `GAP_AT_MIDNIGHT_RULE`, `local_midnight(d(2026,3,29), &z) == ts(2026,3,29,5,0,0)`, and 2026-03-28 gives `ts(2026,3,28,5,0,0)` (§3.3) |
 | `anomalies.rs` | `local_midnight_when_the_gap_starts_before_midnight` | with `GAP_BEFORE_MIDNIGHT_RULE`, `local_midnight(d(2026,3,29), &z) == ts(2026,3,29,4,30,0)`, not `05:00Z` (§3.3, round-2 F7) |
 | `anomalies.rs` | `local_midnight_in_a_repeated_midnight_is_the_first_pass` | with `FOLD_AT_MIDNIGHT_RULE`, `local_midnight(d(2026,10,25), &z) == ts(2026,10,25,4,0,0)` (§3.3, first pass) |
-| `anomalies.rs` | `local_midnight_in_utc_and_at_the_last_date` | UTC midnight is the instant. `local_midnight(Date::MAX, &TimeZone::UTC)` is `Timestamp::MAX` (the documented fallback, no panic) |
-| `anomalies.rs` | `day_end_uses_the_next_days_start` | `day_end(d(2026,3,28), &gap_zone) == local_midnight(d(2026,3,29), &gap_zone)` and `day_end(Date::MAX, &z)` does not panic |
+| `anomalies.rs` | `local_midnight_in_utc_is_the_instant` | `local_midnight(d(2026,3,29), &TimeZone::UTC) == ts(2026,3,29,0,0,0)` |
+| `anomalies.rs` | `day_end_uses_the_next_days_start` | `day_end(d(2026,3,28), &gap_zone) == local_midnight(d(2026,3,29), &gap_zone)` |
 | `storage.rs` | `punch_at_the_day_start_and_the_gap_boundary` | with `GAP_AT_MIDNIGHT_RULE`: `punch_from_local(.., d(2026,3,29), t(1,0))` has `at_utc == local_midnight`'s value `ts(2026,3,29,5,0,0)` and date 2026-03-29. 00:59 and 00:30 are `NonexistentLocalTime`. 23:59 on 2026-03-28 is `ts(2026,3,29,4,59,0)` with date 2026-03-28 (§3.3 "a punch near it", §3.1 gap unchanged) |
 | `anomalies.rs` | `overlap_detected_across_a_midnight_gap` | in the `GAP_AT_MIDNIGHT_RULE` zone, a spliced stint from 2026-03-28 22:00 to 2026-03-29 01:30 and a stint 23:30-23:45 on 2026-03-28 are an overlap pair (the scenario of the edge CLI test, §3.3) |
 | `cli.rs` | `parse_never_calls_the_provider_for_help_and_version` | a counting provider stays at 0 for `--help`, `-V`, `help` (contract 2) |
 | `cli.rs` | `parse_returns_the_zone_the_provider_gave` | `Ok((cli, tz))` with `tz == TimeZone::UTC` and one provider call |
 | `cli.rs` | `usage_error_reports_a_provider_failure_first` | a failing provider with `["mlm", "bogus"]` and `["mlm", "status"]` gives `ParseFailure::Zone`, `exit_code() == 1`. With a working provider the same bogus args give exit 2. `report()` on a `Zone` value is called once so the arm is covered |
 | `cli.rs` | `today_in_uses_the_given_zone` | `today_in(&zone("XXX-14")...)` equals the date of `Timestamp::now()` read through that zone |
-| `status.rs` | `status_on_the_last_date_does_not_panic` | `resolve(None, &zdt(ts(9999,12,30,12,0,0), &zone("XXX-12")), &conn)` is `Ok`, `view.header == "Fri 9999-12-31"`, and `week_line` starts `Week 9999-52:` (§3.3, `status` path; the local date is `Date::MAX`) |
-
-`zone("XXX-12")` is POSIX UTC+12, which puts 9999-12-30T12:00Z at 9999-12-31 00:00 local. The test relies on jiff accepting `XXX-12`; if it does not, use `XXX-11`.
+| `status.rs` | `status_on_a_year_9999_date_is_a_future_error` | `resolve(Some("9999-12-31"), &zdt_utc(2026,..), &conn)` is `Err` whose text contains `date is in the future` (pins the audit: a year-9999 `DATE` never reaches an instant conversion) |
 
 ### Done when
 
@@ -781,6 +792,7 @@ Added:
 cargo fmt && cargo build && cargo test && cargo clippy --all-targets -- -D warnings
 grep -rnE '\bchrono(_tz|-tz)?\b' Cargo.toml Cargo.lock src examples   # no hits except deliberate jiff-difference comments
 grep -rnE '\bchrono(_tz|-tz)?\b' tests | grep -v '^\S*:[0-9]*:\s*//'   # no code hits
+grep -rn 'Timestamp::MAX\|Date::MAX' src examples   # no hits in non-test code
 cargo tree -d && cargo tree -i jiff
 cargo deny --locked check advisories licenses
 cargo llvm-cov --summary-only   # at or above 99.5253%
@@ -807,15 +819,15 @@ Constants: `UTC: &str = "UTC"`, `GAP_AT_MIDNIGHT: &str = "AAA5BBB,M3.5.0/0,M10.5
 
 | Test | Steps | Asserts |
 |---|---|---|
-| `last_week_of_9999_renders_five_days` | seed punches 9999-12-30 09:00Z start and 17:00Z end, a note on 9999-12-31, an orphaned end on 9999-12-21 (anomaly in week 9999-51). Run `week 9999-52 --notes`. | exit 0. stdout has `Week 9999-52 (9999-12-27 - 9999-12-31)`, a `Thu 9999-12-30` row with `08h 00m`, the note body under the `Fri 9999-12-31` row, the `[!] carry-in includes anomalies from 1 earlier week, 9999-51` line, no `Sat` row, no `10000`. stderr has no panic text. |
-| `last_week_of_9999_accepts_a_target` | `week target 9999-52 30h` | exit 0, one row in `week_targets` with key `9999-52` and 1800 minutes |
-| `export_notes_reaches_the_last_dates` | notes on 9999-12-27 and 9999-12-31. `export notes --week 9999-52`, then `--month 9999-12`. | both exit 0 and print both lines, in order |
+| `week_id_year_9999_is_out_of_range` | `week 9999-01` | exit 1, stderr exactly `error: invalid WEEK_ID "9999-01": week number must be 1 or greater\n`, empty stdout, no panic text |
+| `month_year_9999_is_out_of_range` | `export notes --month 9999-12` | exit 1, stderr exactly `error: invalid MONTH "9999-12": month must be 1-12\n`, empty stdout |
+| `year_9999_dates_are_future_or_exportable` | `status 9999-12-31`, `start 09:00 --date 9999-12-31`, `delete punch --date 9999-12-31`, `delete note --date 9999-12-31`, then `export notes --date 9999-12-31` | the first four exit 1 with stderr containing `date is in the future` and no panic text. The export exits 0 with empty stdout (a `DATE` keeps year 9999 and the ranged note read takes only date strings) |
 | `huge_relative_offsets_keep_their_errors` | `week -99999999999999`, `status -99999999999999`, `export notes --month -99999999999999`, `week -9223372036854775808` | each exits 1 (not 101), stderr is one `error:` line. The week and month lines say `week offset is out of range` and `month offset is out of range`, the status line says `date offset is out of range` |
 | `gap_in_a_skipped_midnight_zone_is_rejected` | TZ `GAP_AT_MIDNIGHT`. `start 00:30 --date 2026-03-29` | exit 1, stderr exactly `error: local time 2026-03-29 00:30:00 does not exist (spring-forward DST gap)\n`, no punch row (§3.1) |
 | `first_minute_after_the_gap_starts_the_day` | same zone. `start 01:00 --date 2026-03-29`, then `start 23:59 --date 2026-03-28` | rows `("2026-03-29T05:00:00Z", "2026-03-29")` and `("2026-03-29T04:59:00Z", "2026-03-28")` (§3.3 day start boundary, a punch next to it) |
 | `overlap_across_a_skipped_midnight_is_flagged` | same zone. On 2026-03-28: `start 22:00`, `start 23:30`, `stop 23:45`. On 2026-03-29: `stop 01:30`. Then `status 2026-03-28`. | exit 0 and stdout contains `[!] overlapping stints 22:00-01:30 and 23:30-23:45 (the overlap counts twice)`. v0.5.1 read the missing midnight as 00:00Z (before 04:30Z) and missed it (§3.3) |
 
-The 9999 tests use `TZ=UTC`. Seeded `at_utc` values are written as `9999-12-30T09:00:00Z`, which `Timestamp` parses (inside the range, unlike 9999-12-31T..Z). The note on 9999-12-31 carries only a `date`, and `created_at_utc` is `9999-12-30T12:00:00Z`.
+The three year-9999 tests use `TZ=UTC` and need no seeded rows. Run each command once first and copy the exact text of the existing error into the assertion if it differs from the strings above (the `status` future error carries an extra `to view a future week` hint, so assert on a substring there).
 
 The overlap test's expected line follows `StintSpan::label` (`start-end` per stint) and `overlap_lines` (`anomalies.rs:218-221`). The implementer reads the actual output once and keeps the assertion on the overlap line only, not the whole screen.
 
@@ -836,7 +848,7 @@ Run after step 3. Expected output has no advisory for RUSTSEC-2026-0543 or -0555
 ### AC3. Build, test and clippy pass, suite is the oracle (spec §3.1, §4)
 
 - Each step runs `cargo fmt --check`, `cargo build`, `cargo test`, `cargo clippy --all-targets -- -D warnings`.
-- Test changes are limited to types, zone lookups and internal-value assertions. The only changed assertions are the `main.rs` minute-floor checks (`naive_local().to_string()` becomes a `datetime()` comparison and `with_second(0).is_none()` is dropped), the `LocalResult` tests (replaced), and `StorageError::NonexistentLocalTime { local }` comparisons (now `civil::DateTime`). `git diff -U0 | grep '^[-+].*assert'` is reviewed for any other change to an expected string or value. None is allowed.
+- Test changes are limited to types, zone lookups and internal-value assertions. The only changed assertions are the `main.rs` minute-floor checks (`naive_local().to_string()` becomes a `datetime()` comparison and `with_second(0).is_none()` is dropped), the `LocalResult` tests (replaced), and `StorageError::NonexistentLocalTime { local }` comparisons (now `civil::DateTime`), plus the three year-9999 month assertions the spec amendment forces (listed under the step 2 tests). `git diff -U0 | grep '^[-+].*assert'` is reviewed for any other change to an expected string or value. None is allowed.
 
 ### AC4. ISO week parsing, `-N` ids and week math unchanged; out-of-range `-N` keeps its error (spec §3.1 parsing, §3.3 second bullet)
 
@@ -868,22 +880,20 @@ MLM_DB_PATH=/tmp/mlm-check.db cargo run -- status
 
 Run at the end of steps 2 and 3. `status` prints the day total and the `Week` line. Run the seed example too (`cargo run --example seed_test_data -- --db /tmp/mlm-seed.db --seed 42`, then `status` and `week`), because the example is edited in both steps.
 
-### AC9. Week 9999-52 ends on 9999-12-31 in every path, month 9999-12 unchanged, each path tested, no panic (spec §3.3 first bullet)
+### AC9. `WEEK_ID` and `MONTH` accept 1000-9998, year 9999 gets the existing out-of-range error, `DATE` keeps 1000-9999, week rows stay seven, no special case at the end of jiff's range (spec §3.3 first bullet)
 
-Paths and where they are tested:
-
-| Path | Test |
+| Claim | Test |
 |---|---|
-| id parsing | `date.rs::week_9999_52_is_reachable_from_dates_and_ids` |
-| week range, `from_date`, `next` | same, plus `week_9999_52_ends_on_the_last_date` |
-| `dates()` | `week_9999_52_has_five_dates` |
-| history loading | `history.rs::load_history_for_the_last_week_does_not_panic` |
-| `week` view | `week_view.rs::week_9999_52_renders_five_rows`, CLI `last_week_of_9999_renders_five_days` |
-| `week target` | `week_target.rs::target_for_the_last_week_is_accepted`, CLI `last_week_of_9999_accepts_a_target` |
-| carry scan | `carry_scan.rs::carry_scan_for_the_last_week_does_not_panic`, and the carry line in the CLI test |
-| `export notes` | `export.rs::last_week_and_last_month_ranges`, CLI `export_notes_reaches_the_last_dates` |
-| `status` | `status.rs::status_on_the_last_date_does_not_panic` (step 3) |
-| month 9999-12 | `date.rs::month_9999_12_still_spans_the_full_month`, the CLI `--month 9999-12` run |
+| year 9999 week id rejected, unit | `date.rs::week_id_year_cap_is_9998` |
+| year 9999 month rejected, unit | `date.rs::month_year_cap_is_9998` and the three amended month assertions |
+| year 9999 week id rejected, CLI | `week_id_year_9999_is_out_of_range` |
+| year 9999 month rejected, CLI | `month_year_9999_is_out_of_range` |
+| the last accepted week and month have full spans, seven dates | `date.rs::last_accepted_week_and_month_have_full_spans` |
+| iteration never steps past the cap | `date.rs::week_range_never_steps_past_the_cap` |
+| `-N` from a year-9999 clock respects the cap | `date.rs::relative_week_from_a_year_9999_clock_stops_at_the_cap` |
+| `export notes` and `week target` reject year-9999 ids | `export.rs::year_9999_week_and_month_are_rejected`, `week_target.rs::target_for_a_year_9999_week_is_rejected` |
+| `DATE` keeps year 9999 and never reaches an instant | `export.rs::year_9999_week_and_month_are_rejected` (the `--date` line), `status.rs::status_on_a_year_9999_date_is_a_future_error`, CLI `year_9999_dates_are_future_or_exportable` |
+| week rows stay `[WeekRow; 7]`, no `Timestamp::MAX` fallback | by type and by the `grep -n 'Timestamp::MAX' src` check in "Done when" (no hits outside `test_support` and tests) |
 
 ### AC10. `-N` past the representable range keeps its error in unit tests and one CLI test (spec §3.3 second bullet)
 
@@ -939,20 +949,47 @@ The implementer checks these in a scratch test (`cargo test` in a throwaway test
 
 - Each rule in contract 3 parses with `TimeZone::posix`, and yields the instants stated: Warsaw gap and fold, the three midnight rules. In particular `M3.5.6/23:30`, `M3.5.0/0`, `M10.5.0/1` and the zero offset forms. The expected values are in the contract table.
 - `TimeZone::following(ts).next()` returns the gap-ending transition for a POSIX zone, and `Transition::timestamp()` is that instant.
-- `AAA5BBB` and `XXX-12` are accepted POSIX names and offsets. (`XXX-3` is already assumed by Task 2.)
+- `AAA5BBB` and `XXX-14` are accepted POSIX names and offsets. (`XXX-3` is already assumed by Task 2.)
 - `Date::strptime("%Y-%m-%d", s)` rejects `"2026-13-40"` and trailing input. `s.parse::<Timestamp>()` rejects `"2026-09-12 13:05"` (no offset).
 - `Time::new(h, m, 0, 0)` rejects hour 24 and minute 60.
-- `ISOWeekDate::new(9999, 52, Weekday::Monday)` is `Ok` and its date is 9999-12-27.
-- `ZonedDateTime::new(ts(9999,12,30,12,0,0), zone("XXX-12"))` is representable and reads 9999-12-31 00:00.
+- `ISOWeekDate::new(9998, 53, Weekday::Monday)` is `Ok` and its date is 9998-12-28, and `Date::new(9998, 12, 31).iso_week_date()` is week 53 of 9998 (a `date -d 9998-12-31 +%G-W%V` check says `9998-W53`).
 - The `repeated_hour_tz` rule string with the zero-based day form (`AAA..BBB..,0/0,<ordinal0>/HH:MM`) parses in jiff. If it does not, switch the generated rule to the `J` form (`J1/0`) and keep the same instants.
 - A UTC rule string `UTC` in `TZ` resolves in the bundled and system databases, which the 11 harnesses already assume.
+
+### Year-9999 DATE audit
+
+Question. Can a `DATE` in year 9999 (`status 9999-12-31`, `delete 9999-12-31`, a date used as a range end) reach a place where jiff's range ends: an instant past `Timestamp::MAX`, the day-end of 9999-12-31, or the week containing it?
+
+Answer. No accepted input can. Findings, with the code read at `001e4e7`:
+
+- `status`, `start`, `stop`, `note`, `delete punch` and `delete note` all resolve `--date` or the positional date through `resolve_future_checked_date` (`status.rs:464`, `commands.rs:366` via `resolve_target_date` at `:151, :316, :343, :393`). It returns `Cause::Future` when the date is after today (`date.rs:191-197`). Today comes from the real clock, so a year-9999 date is always rejected before any instant, midnight or week lookup runs. The reject happens before `WeekId::from_date` (`status.rs:470`) and before `load_history`.
+- `export notes --date` is the one place a year-9999 `DATE` is accepted. It uses plain `resolve_date` with no future check (`export.rs:26`), and the range goes only to `storage::notes_in_range`, which binds two `YYYY-MM-DD` strings in a `BETWEEN` (`storage.rs:488-505`). No instant, midnight, week or day-end is computed. The `from.format`/`to.format` calls become `strftime` on a `Date`, which is total.
+- `week target`, `week` and `export notes --week/--month` take week ids and months, which stop at 9998. The widest accepted range ends on 9999-01-03 (week `9998-53`), which is inside jiff's range.
+- Lookback, carry scan and history read dates derived from today or from a loaded week range, never from a stored year-9999 date. A hand-edited row dated in year 9999 is read only by `export notes --date` (the SQL range above), and by `earliest_data_date`, whose result goes through `WeekId::from_date(earliest).min(shown)` (`history.rs:107-111`), which keeps the lower of the two weeks.
+- `-N` offsets count back from today, so they never produce a date past today.
+
+So no handling is added for year-9999 dates. The CLI test `year_9999_dates_are_future_or_exportable`, the `status.rs` test and the `export.rs` test pin this finding.
+
+Residual panics, all outside any accepted input. List them in the completion report.
+
+1. A clock whose local date is in the last days of year 9999. `Timestamp::now()` cannot produce one, so only an injected `ZonedDateTime` in a test reaches it. There `local_midnight` and `day_end` (`expect`), and `WeekId::end` and `dates` for week `9999-52` (`expect`), would panic. No test injects such a clock.
+2. A hand-edited stored instant within the remaining gap of `Timestamp::MAX` on an open stint, which makes `est_eod` panic. Stored instants above `Timestamp::MAX` already fail to parse as `CorruptRow`. NOTES 180 dropped hand-edited rows as a tested concern.
+3. A library caller passing a year-9999 date to `punch_from_local`. The CLI future-checks first. The seed example never passes a future date.
+
+Fallbacks kept, and the input each still needs.
+
+- `floor_to_minute`'s `unwrap_or(instant)`: an instant within 59 seconds above `Timestamp::MIN`. Not a year-9999 case.
+- The `succ_opt/pred_opt` saturation sites translated to `tomorrow().unwrap_or(..)` and `yesterday().unwrap_or(..)` (`history.rs:44-46, 119-120`, `commands.rs:126-127`, `anomalies.rs:364, 388`, `carry_scan.rs:28`): the existing code has them, so they stay one for one. After this change nothing feeds them `Date::MIN` or `Date::MAX`.
+
+Fallbacks and shim code removed against the old plan: the `Timestamp::MAX` fallback in `local_midnight` and the `Option` plumbing in `gap_end`, the `ok()` fallback in `real_instant` that turned a range failure into a gap message, the `unwrap_or` in `est_eod`, the `unwrap_or(Date::MAX)` clamp in `WeekId::end`, the `map_while` `Vec` in `WeekId::dates`, the `Vec<WeekRow>` and slice parameters in `week_view` and its fixtures, and the `Date::MAX` round-trip in the bridge test.
 
 ### Coverage
 
 The ratchet is 99.5253% and a drop blocks the commit. Single-line combinators (`unwrap_or`, `?` in a helper, `ok()`) count as covered when the line runs. Lines that can be missed:
 
-- the `unwrap_or(Timestamp::MAX)` path in `local_midnight`, covered by `local_midnight_in_utc_and_at_the_last_date`
-- the `.ok()?` and `following` lines in `gap_end`, covered by the two gap tests
+- the `Gap` arm and the `following` line in `local_midnight` and `gap_end`, covered by the gap tests. The `expect` calls add no branch lines
+- the `Some(..expect(..))` arm in `real_instant`, covered by every punch test
+- the upper bound of the `resolve_week_offset` check, covered by `relative_week_from_a_year_9999_clock_stops_at_the_cap`
 - the `ParseFailure::Zone` arm of `report`, covered by the `cli.rs` test that calls it
 - `floor_to_minute`'s error path, covered by the `Timestamp::MIN` test
 - `bridge.rs` in commit 2, covered by existing flows and its own round-trip test
@@ -965,17 +1002,17 @@ If a line is still uncovered, add a test. Do not lower the baseline.
 
 ### Behavior notes the coordinator should know
 
-- A typed time on `Date::MAX` (or a zone near it) can exceed the last instant, so `real_instant` returns `None` and the user sees "does not exist (spring-forward DST gap)". That message is wrong for that case, but it is unreachable from the CLI, because a future `--date` is rejected first. It is reachable only through the library.
-- `Timestamp::MAX` is about 9999-12-30T21:59Z. `status` on a clock in 9999 is test-only, so no user sees this.
-- Week 9999-52 renders five rows. Spec §7.2 says seven rows. The spec does not say how many rows the short week shows, and "ends on 9999-12-31" implies five. I took the five-row reading and recorded it here. `WeekView.rows` and `WeekId::dates()` therefore return `Vec`, and every other week still has seven entries.
-- `WeekId::next()` still asserts at the year-9999 rollover. It cannot be reached from 9999-52 through any walk, because `week_series` and `week_range` stop at `through` first. The assert stays unchanged.
+- The year-9999 audit and its three residual panics are under "Year-9999 DATE audit" below.
+- The last accepted week is `9998-53`, which ends on 9999-01-03. Its three year-9999 dates sit well inside jiff's range, and `WeekId::from_date(9999-01-03)` is that week. Weeks `9999-01` onward are unreachable from parsing.
+- The year-9999 week id and month errors reuse the existing `OutOfRange` text. For a week id that text is `week number must be 1 or greater`, which does not describe a year problem. It is the same text a year below 1000 gets today, and the spec says "the existing out-of-range error for its kind", so the plan keeps it. Task 1's completion report should name this so the coordinator can decide whether the wording deserves its own follow-up.
+- `WeekId::next()` still asserts at the year rollover, now past `MAX_PERIOD_YEAR`. `week_range` and `week::week_series` stop at `through` before calling it (`date.rs:566-571`, `week.rs:193-198`), and `through` is at most `9998-53`, so the assert cannot fire from a parsed id.
 - Between Task 1 and Task 2 the zone is `TimeZone::system()`. An unknown `TZ` and a missing `/etc/localtime` fall back to a UTC-like zone without an error. The changeset plan notes this, and the release waits for Task 2.
 - A hand-edited stored date or instant of an unusual shape may be accepted by one library and refused by the other. NOTES 180 dropped this case, so no test pins it.
 
 ### Disagreements with the changeset plan or the spec
 
 1. Staging. The changeset plan's first step (make the zone concrete while still on chrono) cannot be built without a throwaway wrapper type, and I replaced it (see "Staging"). The plan marks its own order as unverified, so this is not a conflict with a decision.
-2. Spec §7.2's seven rows. See above. Spec §3.3 and the changeset plan say only "ends on 9999-12-31". No locked decision covers the row count.
+2. Changeset plan, Task 1 bullets and contract 6, do not say which constant caps the year or where. This plan adds `MAX_PERIOD_YEAR` in `date.rs` (a reading, not a change).
 3. Changeset plan, "Files owned": it lists `lib.rs` "only if the grep shows a need". It is needed for `test_support` and the temporary `bridge`.
 4. Commit subjects. AGENTS.md says a user-visible change takes `feat:` or `fix:`. NOTES 183 locked `refactor:` for this task, so I followed NOTES 183. The two edges are visible to a narrow set of users, and the coordinator carries the changelog line.
 5. The plan says "zone is one concrete jiff zone value passed by reference". I also pass `&ZonedDateTime` for "now" at command level. That is the plan's "zoned instant" for the clock, so it is a reading and not a change.
