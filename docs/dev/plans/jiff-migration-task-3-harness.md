@@ -1,8 +1,8 @@
 # Task 3 plan: test harness pinning and Windows un-ignore
 
-Changeset: jiff-migration. Plan written against `001e4e7` (pre-Task 1), so every
-line number below is a pre-swap number and will shift. Each step names the
-content to anchor on, not just the line.
+Changeset: jiff-migration. Line numbers below are from `jiff-migration` after
+Task 1 merged (`0fe30bc`). Each step still names the content to anchor on, not
+just the line.
 
 ## Read
 
@@ -19,9 +19,9 @@ content to anchor on, not just the line.
   `.github/workflows/ci.yml`
 - `jiff-1.0.2` registry source: `src/tz/system/mod.rs` 165-260, `Cargo.toml`
   default features and the Windows target dependency
-- Sibling plan: `docs/dev/plans/jiff-migration-task-1-swap.md` (the
-  test-file type edits this task builds on are in its `tests/` section and
-  handoff list). Assumptions are recorded under "Assumptions about Task 1".
+- `docs/dev/plans/reports/jiff-migration-task-1-report.md` and the shipped
+  `tests/*.rs` on `jiff-migration` (what Task 1 left is under "Task 1 as
+  shipped")
 
 ## Scope
 
@@ -30,16 +30,17 @@ Owned (edit only these): the 15 spawning files in `tests/`:
 `export_notes_cli`, `orphan_stop_cli`, `overlap_cli`,
 `overnight_visibility_cli`, `panic_fixes_cli`, `relative_ids_cli`,
 `start_hint_cli`, `status_cli`, `week_notes_cli`, `week_read_errors`,
-`week_target_cli`. A re-grep (`CARGO_BIN_EXE_mlm`, `Command::new`) at 001e4e7
-confirms exactly this set and no other spawner. Files added since (Task 1's
-edge-case CLI test, Task 2's `tests/zone_cli.rs`) are not owned.
+`week_target_cli`. A re-grep (`CARGO_BIN_EXE_mlm`, `Command::new`) on `jiff-migration`
+confirms exactly this set and no other spawner. Files added since are not
+owned: Task 1's `tests/edge_cases_cli.rs` (shipped, see below) and Task 2's
+`tests/zone_cli.rs`.
 
 Not touched, and who owns them:
 
 | File or area | Owner |
 |---|---|
 | `src/`, `examples/`, `Cargo.toml`, `Cargo.lock`, type changes in `tests/*.rs` | Task 1 |
-| `tests/edge_cases_cli.rs` (or whatever Task 1 names it) | Task 1 |
+| `tests/edge_cases_cli.rs` (shipped in e3963da) | Task 1. Its `mlm` builder already has `.env("TZ", tz)`, `.env_remove("MLM_TZ")` and `.env_remove("RUST_LOG")`. Leave it alone. |
 | `tests/zone_cli.rs`, the zone resolver, `src/main.rs`, `src/cli.rs` | Task 2 |
 | `.github/`, `deny.toml`, SPEC.md, README.md, NOTES.md, changelog | coordinator or out of scope |
 
@@ -60,25 +61,26 @@ Each file builds its own `Command::new(env!("CARGO_BIN_EXE_mlm"))`. No
 | `e6_db_failure.rs` | `mlm` (17-23) | none | no |
 | `status_cli.rs` | `mlm` (14-20) | none | no |
 | `status_cli.rs` | `mlm_tz` (25-32) | `tz` parameter (29) | no |
-| `carry_marker_cli.rs` | `mlm_tz` (16-22) | `UTC` (20) | check |
-| `delete_cli.rs` | `mlm` (13-19) | `UTC` (17) | yes (18) |
-| `export_notes_cli.rs` | `mlm` (16-22) | `UTC` (20) | yes (21) |
-| `orphan_stop_cli.rs` | `mlm_utc` (15-21) | `UTC` (19) | check |
-| `overlap_cli.rs` | `mlm_tz` (17-23) | `UTC` (21) | check |
-| `overnight_visibility_cli.rs` | `mlm_utc` (24-30) | `UTC` (28) | check |
-| `panic_fixes_cli.rs` | `mlm` returning `Command` (10-17) | `UTC` (14) | yes (15) |
-| `panic_fixes_cli.rs` | `closed_pipe` helper (208-215, `--version` only) | none | no |
-| `relative_ids_cli.rs` | `mlm` (18-25) | `UTC` (22) | yes (23) |
-| `start_hint_cli.rs` | `mlm_utc` (15-21) | `UTC` (19) | check |
-| `week_notes_cli.rs` | `mlm` (16-22) | `UTC` (20) | check |
-| `week_read_errors.rs` | `mlm` (14-20) | `UTC` (18) | check |
-| `week_target_cli.rs` | `mlm` (11-17) | `UTC` (15) | yes (16) |
+| `carry_marker_cli.rs` | `mlm_tz` (16-23) | `UTC` (20) | no |
+| `delete_cli.rs` | `mlm` (15-23) | `UTC` (19) | yes (20) |
+| `export_notes_cli.rs` | `mlm` (18-26) | `UTC` (22) | yes (23) |
+| `orphan_stop_cli.rs` | `mlm_utc` (17-24) | `UTC` (21) | no |
+| `overlap_cli.rs` | `mlm_tz` (17-24) | `UTC` (21) | no |
+| `overnight_visibility_cli.rs` | `mlm_utc` (26-33) | `UTC` (30) | no |
+| `panic_fixes_cli.rs` | `mlm` returning `Command` (10-17, `let mut cmd` form) | `UTC` (14) | yes (15) |
+| `panic_fixes_cli.rs` | `closed_pipe` helper (209-220, `--version` only, spawn at 210) | none | no |
+| `relative_ids_cli.rs` | `mlm` (20-28) | `UTC` (24) | yes (25) |
+| `start_hint_cli.rs` | `mlm_utc` (17-24) | `UTC` (21) | no |
+| `week_notes_cli.rs` | `mlm` (16-23) | `UTC` (20) | no |
+| `week_read_errors.rs` | `mlm` (14-21) | `UTC` (18) | no |
+| `week_target_cli.rs` | `mlm` (11-19) | `UTC` (15) | yes (16) |
 
-No file has an `env_clear`. No test in `tests/` calls `env_remove("MLM_TZ")`
-today.
+No file has an `env_clear`. Among the 15 owned files, none calls
+`env_remove("MLM_TZ")` today. Only `tests/edge_cases_cli.rs` (Task 1's, not
+owned) does.
 
 `panic_fixes_cli.rs` also has per-test `.env("TZ", ...)` overrides on the
-`Command` returned by `mlm` (351, 374, 412, 430). They replace the base `TZ`
+`Command` returned by `mlm` (358, 381, 417, 435). They replace the base `TZ`
 after the base is set, so the base edit does not disturb them.
 
 ### status_cli.rs
@@ -89,14 +91,15 @@ after the base is set, so the base edit does not disturb them.
 - `mlm_tz` (25-32) sets `TZ` from its parameter. Its doc comment (22-24) names
   `chrono::Local`.
 - The DST test `dst_transition_is_shown_correctly_end_to_end_via_status`
-  (about 130-198) has a doc comment (130-155) with a "Unix-only" rationale
-  paragraph (142-155) and a `#[cfg_attr(windows, ignore = "...chrono::Local...")]`
-  attribute (156-159). Line 131 names `chrono_tz::TimeZone`.
-- Comment-only `chrono` mentions in all of `tests/` are those in
-  `status_cli.rs` (23, 131, 143, 150, 157). Every other `chrono` hit in
-  `tests/` is a `use`, a type or a call, which Task 1 rewrites. The review's
-  claim of a `chrono` mention at `ascii_sweep.rs:6` is stale. There is none at
-  001e4e7.
+  (fn at 157) has a doc comment (128-154) with a "Unix-only" rationale
+  paragraph (the `///` blank line at 142 through 154) and a one-line
+  `#[cfg_attr(windows, ignore = "TZ is not honored on Windows; see doc comment")]`
+  attribute (155). Line 131 names `chrono_tz::TimeZone`, and lines 131-133
+  also say "unaffected by the Windows caveat below".
+- Task 1 left exactly four comment-only `chrono` mentions in all of `tests/`,
+  all in `status_cli.rs`: lines 23, 131, 143 and 150. A grep of
+  `jiff-migration` finds no other `chrono` hit in `tests/`. The review's claim
+  of a `chrono` mention at `ascii_sweep.rs:6` is stale. There is none.
 
 ### Windows un-ignore evidence
 
@@ -164,21 +167,27 @@ Per-test `.env("TZ", ...)` overrides in `panic_fixes_cli.rs` and the `tz`
 parameter in `status_cli.rs` stay as they are. They set a zone deliberately, and
 `MLM_TZ` is already removed in the same builder.
 
-## Assumptions about Task 1
+## Task 1 as shipped
 
-Task 1 runs first and its report states the contracts. Task 3 assumes it
-leaves behind:
+Checked against `jiff-migration` at `0fe30bc` and Task 1's report. Task 3 makes
+no call into Task 1's Rust API, so none of the report's signatures apply here.
+What matters:
 
-- Builder functions, `TZ` lines, `status_cli.rs`'s `ignore` attribute and every
-  comment unchanged except where a type name forces a rewrite. Task 1's
-  acceptance line (plan lines 184-185) lets it touch comment-only `chrono`
-  mentions in `tests/` only as Task 3's. If Task 1 minimally rewrote the
-  `ignore` reason string or a doc comment anyway, the steps below still work,
-  because they delete the whole `cfg_attr` block and replace the whole doc
-  comment by content, not by quoting the old text.
-- `status_cli.rs` lines 223-224 (`chrono::NaiveDate` parse and `Days`) become
-  `jiff` calls. Task 3 does not edit them.
+- Builder names, signatures, return types and `TZ` lines are unchanged in all
+  15 owned files. Task 1's edits there are type and call swaps only (for
+  example `status_cli.rs` lines 220-221, now `jiff::civil::Date::strptime`
+  and `jiff::Span`). Task 3 does not edit them.
+- `ascii_sweep.rs`, `e6_db_failure.rs`, `week_notes_cli.rs` and
+  `week_read_errors.rs` are untouched by Task 1.
+- `status_cli.rs`'s `ignore` attribute and DST doc comment are unchanged,
+  including the `chrono`/`chrono_tz` mentions (Task 1 report, deviation 7).
+  The steps below replace by content, so they hold either way.
+- `tests/edge_cases_cli.rs` is Task 1's and already strips `MLM_TZ`. Task 3
+  leaves it alone.
 - No `tests/common/` module.
+- `main.rs` builds the zone provider as `|| Ok(TimeZone::system())`, so
+  `MLM_TZ` is still ignored until Task 2 lands. The hostile-environment check
+  in AC1 stays vacuous until then.
 
 Before editing, run these in the Task 3 worktree to refresh line numbers:
 
@@ -187,9 +196,6 @@ grep -n 'CARGO_BIN_EXE_mlm' tests/*.rs
 grep -rnE '\bchrono(_tz|-tz)?\b' tests
 grep -n 'ignore\|cfg_attr' tests/status_cli.rs
 ```
-
-If Task 1's plan file exists by then, confirm it does not rename the builder
-functions. If it does, follow its names.
 
 ## Steps
 
@@ -228,7 +234,7 @@ Command::new(env!("CARGO_BIN_EXE_mlm"))
 - Base `mlm` (10-17): add `.env_remove("MLM_TZ")` after `.env("TZ", "UTC")`.
   Every derived command (`run`, `into_closed_stdout`, `status_in`,
   `warsaw_start`, and the per-test `.env("TZ", ...)` ones) inherits it.
-- `closed_pipe` (about 208): add `.env("TZ", "UTC").env_remove("MLM_TZ")` after
+- `closed_pipe` (209-220): add `.env("TZ", "UTC").env_remove("MLM_TZ")` after
   `.arg("--version")`. Help and version never resolve a zone after Task 2, so
   this is for uniformity and costs two lines.
 - Leave `#[cfg(unix)] mod unix` and `#[cfg(target_os = "linux")]` alone.
@@ -260,7 +266,8 @@ Add both lines after `.env("MLM_DB_PATH", db_path)` in `mlm`:
    paragraph through "...not a single cached offset."). Replace the
    `chrono_tz::TimeZone` mention at line 131 with "an explicit zone value
    built in the unit tests", and drop the whole "Unix-only: ..." paragraph
-   (142-155). Result, as one doc comment:
+   (142-154). The "unaffected by the Windows caveat below" clause in the
+   same sentence goes too. Result, as one doc comment:
 
    ```rust
    /// Cross-cutting: DST-safe per-instant conversion (§2.1, F12) end-to-end
@@ -280,8 +287,8 @@ Add both lines after `.env("MLM_DB_PATH", db_path)` in `mlm`:
    already `chrono`-free. Only the `chrono_tz` clause and the Unix-only
    paragraph go. If Task 1 renamed the D1/D2 tests, use its names or drop the
    parenthesis.
-5. Delete the whole `#[cfg_attr(windows, ignore = "...")]` attribute (156-159,
-   whatever reason string it holds after Task 1). Leave `#[test]`.
+5. Delete the whole one-line `#[cfg_attr(windows, ignore = "...")]` attribute
+   (155). Leave `#[test]`.
 
 ### 5. Comment-only `chrono` sweep
 
@@ -382,13 +389,10 @@ greps and running the existing suite.
 ## Risks and ambiguities
 
 - **Stale review claim.** F4 and F6 cite `ascii_sweep.rs:6` as naming `chrono`.
-  At 001e4e7 it does not, so Task 3's comment work is `status_cli.rs` only.
-  Re-grep after Task 1 lands in case Task 1 adds one.
-- **Task 1 touching the `ignore` string.** The plan's acceptance for Task 1
-  says no `chrono` word in comments of owned files. Task 1 may, to satisfy it,
-  rewrite the `status_cli.rs` `ignore` reason or doc comment. The steps are
-  written to survive that. If Task 1's merged text differs, Task 3 replaces by
-  content.
+  On `jiff-migration` it does not, so Task 3's comment work is `status_cli.rs`
+  only (four mentions: 23, 131, 143, 150).
+- **Task 1 left the `ignore` string and DST doc comment alone.** The steps
+  replace by content, so they would also survive a later rewrite.
 - **Merge order.** Task 3 merges first, per the changeset plan (lines
   126-128). After Task 2 alone, `ascii_sweep` and `e6_db_failure` would read
   the host zone and fail on a host without one (F7), so Task 2 must not merge
