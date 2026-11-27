@@ -13,7 +13,7 @@ values and the DST rules of SPEC.md §2.1 stay the same (spec §3.1). Three
 things change for users. A new `MLM_TZ` variable picks the zone ahead of
 `TZ`, Windows now reads `TZ`, and a zone mlm cannot determine is an
 `error:` exit 1 instead of a silent fallback (§3.2). Two rare edges also
-change (§3.3). Week `9999-52` ends on 9999-12-31, and a day whose
+change (§3.3). Week ids and months stop at year 9998, and a day whose
 midnight falls in a spring-forward gap starts at the gap's end.
 
 ## Architecture (prose)
@@ -153,8 +153,9 @@ from them.
    one `error:` line on stderr, exit 1, naming `MLM_TZ` as the fix, with
    the example `Europe/Warsaw`. When a set value caused it, the line also
    names the variable and value. Only Task 2's tests assert this text.
-6. **Edge behavior.** After Task 1, week `9999-52` ends on 9999-12-31 in
-   every path, and a skipped midnight starts the day at the gap's end
+6. **Edge behavior.** After Task 1, week ids and months reject year
+   9999 with the existing out-of-range error, a week always has seven
+   days, and a skipped midnight starts the day at the gap's end
    (spec §3.3). Later tasks rely on it and do not re-test it.
 
 ## Task 1: type swap, dependency change, §3.3 edges
@@ -207,10 +208,11 @@ then swap dates, then instants, zone and clock, then pin the edges.
 - No `chrono` word remains in code comments or docs comments in owned
   files, except where a comment must explain jiff behavior that differs.
 - The two `cargo run` smoke lines from AGENTS.md still behave.
-- Week `9999-52` ends on 9999-12-31 in every path that builds or walks
-  it (id parsing, week range, history loading, `week` view, `week
-  target`, carry scan, `export notes`, `status`). Month `9999-12` is
-  unchanged. Tests cover each path, with no panic.
+- `WEEK_ID` and `MONTH` accept years 1000-9998. Year 9999 gets the
+  existing out-of-range error for its kind, and `DATE` keeps 1000-9999.
+  Unit tests and one CLI test each cover `9999-01` as a week id and
+  `9999-12` as a month. Week rows stay a fixed seven, and no code path
+  special-cases the end of `jiff`'s range.
 - A `-N` offset past the representable range gives the existing
   out-of-range error, in unit tests and one CLI test.
 - In a zone whose midnight is skipped (rule-string zone), a day starts

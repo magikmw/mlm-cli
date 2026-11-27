@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 184
+- **Next entry**: 185
 - **Last release**: `v0.5.1`
 - **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (task plans, phase 8), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Active changeset**: `jiff-migration` (task plan re-align, phase 9), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2601,6 +2601,15 @@ Review: `plans/reports/jiff-migration-plan-review.md`, F1-F12 and U1-U6.
   unknown-`TZ` error), U2 and U3 (declared in spec §3.2 and §3.3; README
   will mention exit 1 beating exit 2), U4 (dropped in entry 180), U5
   (the coordinator controls release), U6 (tested, no effect).
+
+### 184. jiff-migration year-9999 edge cut back
+
+Task 1's plan showed the locked week `9999-52` rule costs more than it
+serves. A five-day week breaks the fixed seven-row `week` view, and
+dates near `jiff`'s last instant need fallback code. User chose to cap
+`WEEK_ID` and `MONTH` at year 9998 instead (spec §3.3 amended). Year
+9999 gets the existing out-of-range error for its kind. `DATE` keeps
+1000-9999, since a future date never reaches a range walk.
 
 ## Open questions (still need answers)
 

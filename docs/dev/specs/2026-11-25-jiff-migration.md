@@ -2,7 +2,8 @@
 
 **Baseline**: written against `v0.5.1` (`143ccc9`).
 **Branch**: `jiff-migration`.
-**Status**: locked 2026-11-27 after two review rounds
+**Status**: locked 2026-11-27 after two review rounds, §3.3 amended
+2026-11-28 (NOTES.md entry 184)
 (`docs/dev/plans/reports/jiff-migration-spec-review.md` and
 `jiff-migration-spec-round2-review.md`, folded in NOTES.md entries 180
 and 181).
@@ -24,8 +25,9 @@ changes in three ways (§3.2):
 - Windows reads `TZ`, as Linux and macOS already do
 - a zone mlm cannot determine is an error, not a silent fallback
 
-Two rare edges change too (§3.3): week `9999-52` ends on 9999-12-31,
-and a day whose midnight is skipped starts at its first real instant.
+Two rare edges change too (§3.3). Week ids and months stop at year
+9998, and a day whose midnight is skipped starts at its first real
+instant.
 
 ## 1.1 Non-goals
 
@@ -120,9 +122,11 @@ Against `v0.5.1`:
 
 ### 3.3 Edges that change
 
-- `jiff` dates end at 9999-12-31. Week `9999-52` used to end on
-  10000-01-02, and now ends on 9999-12-31. Every path that builds or
-  walks that week uses the shortened end. Month `9999-12` is unchanged.
+- `WEEK_ID` and `MONTH` accept years 1000 to 9998. A year-9999 week id
+  or month gets the existing out-of-range error for its kind, as a
+  year below 1000 does today. `jiff` dates end at 9999-12-31, and the
+  cap keeps every week and month well inside that range. `DATE` keeps
+  its 1000-9999 range.
 - A `-N` offset past the representable range keeps its existing
   out-of-range error. No input panics.
 - In a zone whose midnight falls in a spring-forward gap, a day now
@@ -171,8 +175,8 @@ Against `v0.5.1`:
 ## 5. Docs
 
 - SPEC.md §2.1 names `jiff` in place of `chrono` and states §3.2.
-- SPEC.md states §3.3's week `9999-52` end where it defines week ids,
-  and the gap-midnight rule in §2.1.
+- SPEC.md states §3.3's year-9998 cap where it defines week ids and
+  months, and the gap-midnight rule in §2.1.
 - README.md documents `MLM_TZ` next to `MLM_DB_PATH`, and its Stack
   list names `jiff`.
 - Code comments that name `chrono` or its quirks are rewritten or
