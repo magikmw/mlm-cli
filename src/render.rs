@@ -1,7 +1,7 @@
 //! Shared rendering helpers for `status` and `week`: the §7.1/§7.2 week
 //! headline, the stop-hint phrases and the carry marker line. Pure
-//! functions only — no DB access, no CLI wiring, no
-//! `chrono::Local::now()` ("now" is always an injected parameter).
+//! functions only — no DB access, no CLI wiring, no clock read ("now"
+//! is always an injected parameter).
 //!
 //! This module is the single place that decides wording and sign
 //! handling for both consumers, so that they never grow their own
@@ -9,7 +9,9 @@
 //! `anomalies.rs`, and the lookback finding types in `lookback.rs`. Both
 //! are re-exported here.
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime, Utc};
+use jiff::Timestamp;
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
 
 use crate::date::{WeekId, format_date_with_weekday, format_weekday_full};
 use crate::storage::Punch;
@@ -39,7 +41,7 @@ pub enum WeekFraming {
 /// Compares (ISO year, ISO week) tuples — never calendar year, never a
 /// date-range containment check against a Mon-Sun span, both of which
 /// go wrong across a Dec/Jan boundary (NOTES.md decision 2).
-pub fn week_framing(week: WeekId, today: NaiveDate) -> WeekFraming {
+pub fn week_framing(week: WeekId, today: Date) -> WeekFraming {
     let today_week = WeekId::from_date(today);
     if week.iso_year() == today_week.iso_year() && week.week() == today_week.week() {
         WeekFraming::Current
@@ -53,7 +55,7 @@ pub fn week_framing(week: WeekId, today: NaiveDate) -> WeekFraming {
 /// by the end of `today`. Monday to Thursday it names that slice and
 /// today's weekday. Friday to Sunday the slice is the whole target, so the
 /// line names the target alone.
-fn current_week_headline(acct: &WeekAccounting, today: NaiveDate) -> String {
+fn current_week_headline(acct: &WeekAccounting, today: Date) -> String {
     let (required, gap) = week::required_and_gap(acct, today);
     let (word, magnitude) = if gap >= 0 {
         ("left to", gap)
@@ -61,7 +63,7 @@ fn current_week_headline(acct: &WeekAccounting, today: NaiveDate) -> String {
         ("over", -gap)
     };
     let amount = format_minutes(magnitude);
-    if today.weekday().number_from_monday() >= 5 {
+    if today.weekday().to_monday_one_offset() >= 5 {
         format!("{amount} {word} {} target", format_minutes(required))
     } else {
         format!(
@@ -80,7 +82,7 @@ fn current_week_headline(acct: &WeekAccounting, today: NaiveDate) -> String {
 /// signed `owed`. `today` is the injected "now" date,
 /// so the weekday in the deadline phrase is always *today's*, never that of
 /// whatever date the caller happens to be displaying (§7.1, F11).
-pub fn week_headline(acct: &WeekAccounting, today: NaiveDate) -> String {
+pub fn week_headline(acct: &WeekAccounting, today: Date) -> String {
     match week_framing(acct.week, today) {
         WeekFraming::Current => current_week_headline(acct, today),
         WeekFraming::Closed if acct.owed > 0 => {
@@ -92,7 +94,7 @@ pub fn week_headline(acct: &WeekAccounting, today: NaiveDate) -> String {
 
 /// The complete §7.1 week line, label and all, e.g.
 /// `Week 2026-07:  02h 45m left to 32h 00m by end of Thursday (fulfillment 29h 15m / target 40h 00m)`
-pub fn status_week_line(acct: &WeekAccounting, today: NaiveDate) -> String {
+pub fn status_week_line(acct: &WeekAccounting, today: Date) -> String {
     let label = format!("Week {}:", acct.week);
     let headline = week_headline(acct, today);
     let parenthetical = match week_framing(acct.week, today) {
@@ -136,7 +138,7 @@ pub fn week_overnight_footer(label: &str) -> String {
 
 /// Monday footer for the current week's view. `date` is the overnight
 /// stint's date.
-pub fn week_overnight_monday_footer(date: NaiveDate) -> String {
+pub fn week_overnight_monday_footer(date: Date) -> String {
     format!(
         "[i] open stint on {} (last week): mlm status shows how to stop it",
         format_date_with_weekday(date)
@@ -144,42 +146,42 @@ pub fn week_overnight_monday_footer(date: NaiveDate) -> String {
 }
 
 /// Local wall-clock time of a UTC instant.
-pub fn local_time(at_utc: DateTime<Utc>) -> NaiveTime {
-    at_utc.with_timezone(&Local).time()
+pub fn local_time(at_utc: Timestamp, tz: &TimeZone) -> Time {
+    tz.to_datetime(at_utc).time()
 }
 
 /// The first punch of any kind on `start.date` that is strictly later than
 /// `start`, by `(at_utc, kind, id)`, as a local time. Punches at `start`'s
 /// own instant and punches on other dates are ignored. `punches` may span
 /// several dates.
-pub fn next_punch_after(punches: &[Punch], start: &Punch) -> Option<NaiveTime> {
+pub fn next_punch_after(punches: &[Punch], start: &Punch, tz: &TimeZone) -> Option<Time> {
     punches
         .iter()
         .filter(|p| p.date == start.date && p.at_utc > start.at_utc)
         .min_by_key(|p| (p.at_utc, p.kind, p.id))
-        .map(|p| local_time(p.at_utc))
+        .map(|p| local_time(p.at_utc, tz))
 }
 
-fn stop_window(start: NaiveTime, next: Option<NaiveTime>) -> String {
-    let s = start.format("%H:%M");
+fn stop_window(start: Time, next: Option<Time>) -> String {
+    let s = start.strftime("%H:%M");
     match next {
         None => format!("a time after {s}"),
-        Some(n) => format!("a time between {s} and {}", n.format("%H:%M")),
+        Some(n) => format!("a time between {s} and {}", n.strftime("%H:%M")),
     }
 }
 
 /// `(a time after S)` or `(a time between S and N)`, parentheses included.
-pub fn stop_time_hint(start: NaiveTime, next: Option<NaiveTime>) -> String {
+pub fn stop_time_hint(start: Time, next: Option<Time>) -> String {
     format!("({})", stop_window(start, next))
 }
 
 /// The E7 form of [`stop_time_hint`], with a ` closes the S start` tail
 /// inside the parentheses.
-pub fn stop_time_hint_closes(start: NaiveTime, next: Option<NaiveTime>) -> String {
+pub fn stop_time_hint_closes(start: Time, next: Option<Time>) -> String {
     format!(
         "({} closes the {} start)",
         stop_window(start, next),
-        start.format("%H:%M")
+        start.strftime("%H:%M")
     )
 }
 
@@ -211,21 +213,22 @@ pub fn carry_marker_line(m: &CarryMarker) -> String {
 mod tests {
     use super::*;
     use crate::storage::PunchKind;
+    use jiff::civil;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
     fn wk(y: i32, w: u32) -> WeekId {
         WeekId::new(y, w, "test").expect("test fixture is a real ISO week")
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).expect("test fixture is a real time")
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).expect("test fixture is a real time")
     }
 
     /// Reference "today" throughout: a Thursday in ISO week 2026-07.
-    const TODAY: fn() -> NaiveDate = || NaiveDate::from_ymd_opt(2026, 2, 12).unwrap();
+    const TODAY: fn() -> Date = || civil::date(2026, 2, 12);
 
     /// Accounting with `worked` derived from `fulfillment - carry_in`.
     /// Current-week framing reads `fulfillment` and `target`, closed-week
@@ -626,7 +629,7 @@ mod tests {
             },
         ];
         for a in date_anomaly_fixtures {
-            for line in a.detail_lines() {
+            for line in a.detail_lines(&TimeZone::UTC) {
                 assert!(line.is_ascii(), "{line}");
             }
             assert!(a.row_marker().is_ascii());
@@ -673,16 +676,16 @@ mod tests {
 
     // ---- clean-pair helper and stop-hint phrases ----
 
-    fn punch(id: i64, kind: PunchKind, date: NaiveDate, h: u32, m: u32) -> Punch {
-        crate::storage::punch_from_local(id, kind, date, t(h, m), &Local)
+    fn punch(id: i64, kind: PunchKind, date: Date, h: u32, m: u32) -> Punch {
+        crate::storage::punch_from_local(id, kind, date, t(h, m), &TimeZone::UTC)
             .expect("test punch is a real local time")
     }
 
-    fn start_at(id: i64, date: NaiveDate, h: u32, m: u32) -> Punch {
+    fn start_at(id: i64, date: Date, h: u32, m: u32) -> Punch {
         punch(id, PunchKind::Start, date, h, m)
     }
 
-    fn end_at(id: i64, date: NaiveDate, h: u32, m: u32) -> Punch {
+    fn end_at(id: i64, date: Date, h: u32, m: u32) -> Punch {
         punch(id, PunchKind::End, date, h, m)
     }
 
@@ -690,7 +693,7 @@ mod tests {
     fn next_punch_after_none_when_no_later_punch() {
         let day = d(2026, 1, 14);
         let s = start_at(1, day, 9, 0);
-        assert_eq!(next_punch_after(&[s], &s), None);
+        assert_eq!(next_punch_after(&[s], &s, &TimeZone::UTC), None);
     }
 
     #[test]
@@ -698,7 +701,10 @@ mod tests {
         let day = d(2026, 1, 14);
         let s = start_at(1, day, 9, 0);
         let later = start_at(2, day, 11, 0);
-        assert_eq!(next_punch_after(&[s, later], &s), Some(t(11, 0)));
+        assert_eq!(
+            next_punch_after(&[s, later], &s, &TimeZone::UTC),
+            Some(t(11, 0))
+        );
     }
 
     #[test]
@@ -706,7 +712,10 @@ mod tests {
         let day = d(2026, 1, 14);
         let s = start_at(1, day, 9, 0);
         let later = end_at(2, day, 12, 30);
-        assert_eq!(next_punch_after(&[s, later], &s), Some(t(12, 30)));
+        assert_eq!(
+            next_punch_after(&[s, later], &s, &TimeZone::UTC),
+            Some(t(12, 30))
+        );
     }
 
     #[test]
@@ -714,7 +723,7 @@ mod tests {
         let day = d(2026, 1, 14);
         let s = start_at(1, day, 9, 0);
         let same = end_at(2, day, 9, 0);
-        assert_eq!(next_punch_after(&[s, same], &s), None);
+        assert_eq!(next_punch_after(&[s, same], &s, &TimeZone::UTC), None);
     }
 
     #[test]
@@ -722,7 +731,7 @@ mod tests {
         let day = d(2026, 1, 14);
         let s = start_at(1, day, 23, 59);
         let next_day = start_at(2, d(2026, 1, 15), 0, 5);
-        assert_eq!(next_punch_after(&[s, next_day], &s), None);
+        assert_eq!(next_punch_after(&[s, next_day], &s, &TimeZone::UTC), None);
     }
 
     #[test]
@@ -731,7 +740,10 @@ mod tests {
         let s = start_at(1, day, 9, 0);
         let before = start_at(2, d(2026, 1, 13), 20, 0);
         let after = start_at(3, d(2026, 1, 15), 10, 0);
-        assert_eq!(next_punch_after(&[before, s, after], &s), None);
+        assert_eq!(
+            next_punch_after(&[before, s, after], &s, &TimeZone::UTC),
+            None
+        );
     }
 
     #[test]
@@ -740,7 +752,10 @@ mod tests {
         let s = start_at(1, day, 9, 0);
         let far = start_at(2, day, 15, 0);
         let near = start_at(3, day, 11, 0);
-        assert_eq!(next_punch_after(&[s, far, near], &s), Some(t(11, 0)));
+        assert_eq!(
+            next_punch_after(&[s, far, near], &s, &TimeZone::UTC),
+            Some(t(11, 0))
+        );
     }
 
     #[test]

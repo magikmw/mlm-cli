@@ -8,7 +8,9 @@
 
 use std::io::Write;
 
-use chrono::{DateTime, Local, TimeZone, Utc};
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use rusqlite::Connection;
 
 use crate::anomalies;
@@ -25,12 +27,13 @@ use crate::time::{TimeParseError, parse_time};
 /// (SPEC §3.4a). After a successful write, warns on
 /// stderr about stale open starts in the last 14 days (§7.4) —
 /// best-effort, never turns a successful write into a failed command.
-pub fn start(conn: &mut Connection, now: DateTime<Local>, args: &PunchArgs) -> anyhow::Result<()> {
+pub fn start(conn: &mut Connection, now: &ZonedDateTime, args: &PunchArgs) -> anyhow::Result<()> {
     let (_, written_id) = punch(conn, now, PunchKind::Start, args)?;
     warn_stale_starts(
         conn,
-        now.date_naive(),
-        now.with_timezone(&Utc),
+        now.date(),
+        now.timestamp(),
+        now.time_zone(),
         written_id,
         &mut std::io::stderr(),
     );
@@ -42,13 +45,14 @@ pub fn start(conn: &mut Connection, now: DateTime<Local>, args: &PunchArgs) -> a
 /// `--date` (SPEC §3.4a). After a successful write, warns
 /// on stderr about every orphaned end on the written date (§7.4) —
 /// best-effort, like `start`'s warning.
-pub fn stop(conn: &mut Connection, now: DateTime<Local>, args: &PunchArgs) -> anyhow::Result<()> {
+pub fn stop(conn: &mut Connection, now: &ZonedDateTime, args: &PunchArgs) -> anyhow::Result<()> {
     let (date, _) = punch(conn, now, PunchKind::End, args)?;
     warn_orphaned_ends(
         conn,
         date,
-        now.date_naive(),
-        now.with_timezone(&Utc),
+        now.date(),
+        now.timestamp(),
+        now.time_zone(),
         &mut std::io::stderr(),
     );
     Ok(())
@@ -61,12 +65,13 @@ pub fn stop(conn: &mut Connection, now: DateTime<Local>, args: &PunchArgs) -> an
 /// failed command.
 fn warn_stale_starts<W: std::io::Write>(
     conn: &Connection,
-    today: chrono::NaiveDate,
-    now_utc: DateTime<Utc>,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
     written_punch_id: i64,
     out: &mut W,
 ) {
-    let Ok(entries) = lookback::lookback(conn, today, now_utc) else {
+    let Ok(entries) = lookback::lookback(conn, today, now_utc, tz) else {
         return;
     };
     emit_warnings(entries, written_punch_id, out);
@@ -102,12 +107,13 @@ fn emit_warnings<W: std::io::Write>(
 /// A failed read prints nothing; a failed write to `out` is ignored.
 fn warn_orphaned_ends<W: std::io::Write>(
     conn: &Connection,
-    date: chrono::NaiveDate,
-    today: chrono::NaiveDate,
-    now_utc: DateTime<Utc>,
+    date: Date,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
     out: &mut W,
 ) {
-    let Ok(times) = orphaned_end_times(conn, date, today, now_utc) else {
+    let Ok(times) = orphaned_end_times(conn, date, today, now_utc, tz) else {
         return;
     };
     for line in orphan_warning_lines(date, &times) {
@@ -119,25 +125,26 @@ fn warn_orphaned_ends<W: std::io::Write>(
 /// two neighbours. Any read failure is an error, never an empty date.
 fn orphaned_end_times(
     conn: &Connection,
-    date: chrono::NaiveDate,
-    today: chrono::NaiveDate,
-    now_utc: DateTime<Utc>,
-) -> Result<Vec<chrono::NaiveTime>, storage::StorageError> {
-    let from = date.pred_opt().unwrap_or(date);
-    let to = date.succ_opt().unwrap_or(date);
+    date: Date,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
+) -> Result<Vec<Time>, storage::StorageError> {
+    let from = date.yesterday().unwrap_or(date);
+    let to = date.tomorrow().unwrap_or(date);
     let buckets = PunchBuckets::from_punches(&storage::punches_in_range(conn, from, to)?);
-    Ok(anomalies::date_facts(&buckets.trio(date), date, today, now_utc).orphaned_end_times)
+    Ok(anomalies::date_facts(&buckets.trio(date), date, today, now_utc, tz).orphaned_end_times)
 }
 
 /// One three-line block per orphaned end: a header naming the date, then
 /// `status`'s two E8 hint lines.
-fn orphan_warning_lines(date: chrono::NaiveDate, times: &[chrono::NaiveTime]) -> Vec<String> {
+fn orphan_warning_lines(date: Date, times: &[Time]) -> Vec<String> {
     let day = format_date_with_weekday(date);
     let mut out = Vec::new();
     for t in times {
         out.push(format!(
             "warning: orphaned end on {day} at {} (no matching start)",
-            t.format("%H:%M")
+            t.strftime("%H:%M")
         ));
         out.extend(anomalies::orphan_hint_lines(date, *t));
     }
@@ -146,11 +153,11 @@ fn orphan_warning_lines(date: chrono::NaiveDate, times: &[chrono::NaiveTime]) ->
 
 /// Record a standalone work-log note (SPEC §3.4), against today or, with
 /// `--date`, a resolved past date (SPEC §3.4a).
-pub fn note(conn: &mut Connection, now: DateTime<Local>, args: &NoteArgs) -> anyhow::Result<()> {
-    let today = now.date_naive();
+pub fn note(conn: &mut Connection, now: &ZonedDateTime, args: &NoteArgs) -> anyhow::Result<()> {
+    let today = now.date();
     let target_date = resolve_target_date(&args.date, today)?;
     let body = args.body.join(" ");
-    storage::insert_note(conn, target_date, &body, now.with_timezone(&Utc))?;
+    storage::insert_note(conn, target_date, &body, now.timestamp())?;
     Ok(())
 }
 
@@ -195,16 +202,16 @@ fn validate_entry_id(id: u32, count: usize) -> anyhow::Result<usize> {
 
 /// List-mode text for punches (SPEC §7.4): `<n>  <kind> <HH:MM>` per row,
 /// 1-based. Pure, never touches storage.
-fn punch_list_text(rows: &[Punch]) -> String {
+fn punch_list_text(rows: &[Punch], tz: &TimeZone) -> String {
     rows.iter()
         .enumerate()
         .map(|(i, p)| {
-            let local_time = p.at_utc.with_timezone(&Local).time();
+            let local_time = tz.to_datetime(p.at_utc).time();
             format!(
                 "{}  {} {}\n",
                 i + 1,
                 p.kind.as_str(),
-                local_time.format("%H:%M")
+                local_time.strftime("%H:%M")
             )
         })
         .collect()
@@ -220,7 +227,7 @@ fn note_list_text(rows: &[Note]) -> String {
 
 /// List mode's text for `date`: the numbered rows, or the
 /// "nothing to delete" line when there are none.
-fn list_or_nothing(text: String, date: chrono::NaiveDate) -> String {
+fn list_or_nothing(text: String, date: Date) -> String {
     if text.is_empty() {
         format!("nothing to delete for {}.\n", format_date(date))
     } else {
@@ -230,7 +237,7 @@ fn list_or_nothing(text: String, date: chrono::NaiveDate) -> String {
 
 /// Build the punch recreate-echo (SPEC §7.4): `mlm start|stop
 /// HH:MM[ --date YYYY-MM-DD]`. Converts the deleted row's own stored
-/// `at_utc` to local time per-instant (`p.at_utc.with_timezone(&Local)`)
+/// `at_utc` to local time per-instant (`tz.to_datetime(p.at_utc)`)
 /// — never a single offset grabbed once from `now` and reused — so a
 /// backdated punch on the far side of a DST boundary from today still
 /// echoes its correct local wall-clock time.
@@ -239,18 +246,15 @@ fn list_or_nothing(text: String, date: chrono::NaiveDate) -> String {
 /// for an end-punch is `mlm stop`, not `mlm end` — never reuse
 /// `as_str()` here, match on `kind` explicitly instead.
 ///
-/// Generic over `Tz: chrono::TimeZone` so tests can pin a real IANA zone
-/// (e.g. `chrono_tz::Europe::Warsaw`) and exercise an actual DST
-/// transition instead of hardcoding `chrono::Local`, which is UTC on
-/// every CI runner and would make a DST-crossing test tautological. The
-/// real call site (`delete_punch`) passes `chrono::Local`.
-fn punch_recreate_line<Tz: TimeZone>(p: &Punch, today: chrono::NaiveDate, tz: &Tz) -> String {
+/// Takes the zone as a parameter so tests can pass a zone with a DST
+/// transition and keep a DST-crossing test from being tautological.
+fn punch_recreate_line(p: &Punch, today: Date, tz: &TimeZone) -> String {
     let verb = match p.kind {
         PunchKind::Start => "start",
         PunchKind::End => "stop",
     };
-    let local_time = p.at_utc.with_timezone(tz).time();
-    let mut line = format!("mlm {verb} {}", local_time.format("%H:%M"));
+    let local_time = tz.to_datetime(p.at_utc).time();
+    let mut line = format!("mlm {verb} {}", local_time.strftime("%H:%M"));
     if p.date != today {
         line.push_str(&format!(" --date {}", format_date(p.date)));
     }
@@ -267,7 +271,7 @@ fn punch_recreate_line<Tz: TimeZone>(p: &Punch, today: chrono::NaiveDate, tz: &T
 /// A body stored before insert-time normalization can hold newlines.
 /// The plain description collapses each `\r`/`\n` run to one space, so
 /// it stays one line.
-fn note_deleted_line(n: &Note, today: chrono::NaiveDate) -> String {
+fn note_deleted_line(n: &Note, today: Date) -> String {
     if n.body.contains('\\') {
         let body = n
             .body
@@ -285,7 +289,7 @@ fn note_deleted_line(n: &Note, today: chrono::NaiveDate) -> String {
 /// because `mlm note` absorbs a trailing `--date` into the note text
 /// (SPEC §3.4a). The insert path collapses newlines into spaces, so a
 /// body never holds `\n`/`\r`, and the `debug_assert!` below guards that.
-fn note_recreate_line(n: &Note, today: chrono::NaiveDate) -> String {
+fn note_recreate_line(n: &Note, today: Date) -> String {
     debug_assert!(
         !n.body.contains(['\n', '\r']),
         "note body contained a newline at echo time -- the insert path's \
@@ -308,11 +312,11 @@ fn note_recreate_line(n: &Note, today: chrono::NaiveDate) -> String {
 /// goes to `out`. The delete stays when the output fails.
 pub fn delete_note<W: Write>(
     conn: &Connection,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
     args: &DeleteEntryArgs,
     out: &mut W,
 ) -> anyhow::Result<()> {
-    let today = now.date_naive();
+    let today = now.date();
     let target_date = resolve_target_date(&args.date, today)?;
     let rows = storage::notes_for_date(conn, target_date)?;
 
@@ -335,22 +339,26 @@ pub fn delete_note<W: Write>(
 /// when the output fails.
 pub fn delete_punch<W: Write>(
     conn: &Connection,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
     args: &DeleteEntryArgs,
     out: &mut W,
 ) -> anyhow::Result<()> {
-    let today = now.date_naive();
+    let today = now.date();
+    let tz = now.time_zone();
     let target_date = resolve_target_date(&args.date, today)?;
     let rows = storage::punches_for_date(conn, target_date)?;
 
     let Some(id) = args.id else {
-        emit(out, &list_or_nothing(punch_list_text(&rows), target_date))?;
+        emit(
+            out,
+            &list_or_nothing(punch_list_text(&rows, tz), target_date),
+        )?;
         return Ok(());
     };
 
     let index = validate_entry_id(id, rows.len())?;
     let deleted = storage::delete_punch(conn, rows[index].id)?;
-    let line = punch_recreate_line(&deleted, today, &Local);
+    let line = punch_recreate_line(&deleted, today, tz);
     emit(out, &format!("deleted. to recreate: {line}\n"))?;
     Ok(())
 }
@@ -358,10 +366,7 @@ pub fn delete_punch<W: Write>(
 /// Shared date-resolution step for `note()` and `punch()`: `None` means
 /// "today"; `Some` is resolved (and future-checked) via
 /// `resolve_future_checked_date` (SPEC §3.4a).
-fn resolve_target_date(
-    date: &Option<String>,
-    today: chrono::NaiveDate,
-) -> anyhow::Result<chrono::NaiveDate> {
+fn resolve_target_date(date: &Option<String>, today: Date) -> anyhow::Result<Date> {
     match date {
         Some(s) => Ok(resolve_future_checked_date(s, today)?),
         None => Ok(today),
@@ -385,11 +390,11 @@ fn resolve_target_date(
 /// open start on the same date (§7.4).
 fn punch(
     conn: &mut Connection,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
     kind: PunchKind,
     args: &PunchArgs,
-) -> anyhow::Result<(chrono::NaiveDate, i64)> {
-    let today = now.date_naive();
+) -> anyhow::Result<(Date, i64)> {
+    let today = now.date();
     let target_date = resolve_target_date(&args.date, today)?;
 
     let time_of_day = match &args.time {
@@ -405,9 +410,9 @@ fn punch(
         kind,
         target_date,
         time_of_day,
-        &Local,
+        now.time_zone(),
         note_text.as_deref(),
-        now.with_timezone(&Utc),
+        now.timestamp(),
     )?;
     Ok((target_date, punch_id))
 }
@@ -432,8 +437,9 @@ mod tests {
     use crate::db;
     use crate::lookback::{LineFacts, LookbackEntry, LookbackFinding};
     use crate::storage::{Note, Punch, StorageError, notes_for_date, punches_for_date};
-    use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
+    use crate::test_support::{ts, warsaw, zdt_utc};
     use clap::Parser;
+    use jiff::civil;
 
     fn test_db() -> Connection {
         let mut conn = Connection::open_in_memory().expect("open in-memory db");
@@ -443,12 +449,12 @@ mod tests {
 
     /// Fixed clock used throughout: 2026-02-12T14:23:00 local (a
     /// Thursday, per the plan's test-harness section).
-    fn fixed_now() -> DateTime<Local> {
-        Local.with_ymd_and_hms(2026, 2, 12, 14, 23, 0).unwrap()
+    fn fixed_now() -> ZonedDateTime {
+        zdt_utc(2026, 2, 12, 14, 23, 0)
     }
 
-    fn today() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 2, 12).unwrap()
+    fn today() -> Date {
+        civil::date(2026, 2, 12)
     }
 
     fn punch_args(argv: &[&str]) -> PunchArgs {
@@ -480,8 +486,8 @@ mod tests {
 
     /// A known date; panics on a typo in the test itself. (Same
     /// fixture as `date.rs`'s and `status.rs`'s `mod tests`.)
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
     fn stop_args(argv: &[&str]) -> PunchArgs {
@@ -494,11 +500,11 @@ mod tests {
         }
     }
 
-    fn punches_for(conn: &Connection, date: NaiveDate) -> Vec<Punch> {
+    fn punches_for(conn: &Connection, date: Date) -> Vec<Punch> {
         punches_for_date(conn, date).expect("read punches")
     }
 
-    fn notes_for(conn: &Connection, date: NaiveDate) -> Vec<Note> {
+    fn notes_for(conn: &Connection, date: Date) -> Vec<Note> {
         notes_for_date(conn, date).expect("read notes")
     }
 
@@ -532,12 +538,12 @@ mod tests {
     #[test]
     fn start_no_args_uses_now() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&[])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&[])).expect("ok");
         let p = punches(&conn);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].kind, PunchKind::Start);
         assert_eq!(p[0].date, today());
-        assert_eq!(p[0].at_utc, fixed_now().with_timezone(&Utc));
+        assert_eq!(p[0].at_utc, fixed_now().timestamp());
         assert!(notes(&conn).is_empty());
     }
 
@@ -545,17 +551,11 @@ mod tests {
     #[test]
     fn start_with_time() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["9:05"])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&["9:05"])).expect("ok");
         let p = punches(&conn);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].kind, PunchKind::Start);
-        assert_eq!(
-            p[0].at_utc,
-            Local
-                .with_ymd_and_hms(2026, 2, 12, 9, 5, 0)
-                .unwrap()
-                .with_timezone(&Utc)
-        );
+        assert_eq!(p[0].at_utc, ts(2026, 2, 12, 9, 5, 0));
         assert!(notes(&conn).is_empty());
     }
 
@@ -564,16 +564,10 @@ mod tests {
     fn start_with_time_forms() {
         for (input, (h, m)) in [("0905", (9, 5)), ("9", (9, 0)), ("17:30", (17, 30))] {
             let mut conn = test_db();
-            start(&mut conn, fixed_now(), &punch_args(&[input])).expect("ok");
+            start(&mut conn, &fixed_now(), &punch_args(&[input])).expect("ok");
             let p = punches(&conn);
             assert_eq!(p.len(), 1);
-            assert_eq!(
-                p[0].at_utc,
-                Local
-                    .with_ymd_and_hms(2026, 2, 12, h, m, 0)
-                    .unwrap()
-                    .with_timezone(&Utc)
-            );
+            assert_eq!(p[0].at_utc, ts(2026, 2, 12, h, m, 0));
         }
     }
 
@@ -583,7 +577,7 @@ mod tests {
         let mut conn = test_db();
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["9:05", "kicked off migration work"]),
         )
         .expect("ok");
@@ -591,17 +585,11 @@ mod tests {
         let n = notes(&conn);
         assert_eq!(p.len(), 1);
         assert_eq!(n.len(), 1);
-        assert_eq!(
-            p[0].at_utc,
-            Local
-                .with_ymd_and_hms(2026, 2, 12, 9, 5, 0)
-                .unwrap()
-                .with_timezone(&Utc)
-        );
+        assert_eq!(p[0].at_utc, ts(2026, 2, 12, 9, 5, 0));
         assert_eq!(n[0].body, "kicked off migration work");
         assert_eq!(n[0].date, today());
         // note created_at_utc is the injected `now`, not the punch time.
-        assert_eq!(n[0].created_at_utc, fixed_now().with_timezone(&Utc));
+        assert_eq!(n[0].created_at_utc, fixed_now().timestamp());
     }
 
     // T5
@@ -610,7 +598,7 @@ mod tests {
         let mut conn = test_db();
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["9:05", "kicked", "off", "migration", "work"]),
         )
         .expect("ok");
@@ -626,7 +614,7 @@ mod tests {
                 crate::cli::Command::Stop(a) => a,
                 other => panic!("expected Stop, got {other:?}"),
             };
-            stop(&mut conn, fixed_now(), &args).expect("ok");
+            stop(&mut conn, &fixed_now(), &args).expect("ok");
             assert_eq!(punches(&conn)[0].kind, PunchKind::End);
         }
         {
@@ -638,16 +626,10 @@ mod tests {
                 crate::cli::Command::Stop(a) => a,
                 other => panic!("expected Stop, got {other:?}"),
             };
-            stop(&mut conn, fixed_now(), &args).expect("ok");
+            stop(&mut conn, &fixed_now(), &args).expect("ok");
             let p = punches(&conn);
             assert_eq!(p[0].kind, PunchKind::End);
-            assert_eq!(
-                p[0].at_utc,
-                Local
-                    .with_ymd_and_hms(2026, 2, 12, 17, 30, 0)
-                    .unwrap()
-                    .with_timezone(&Utc)
-            );
+            assert_eq!(p[0].at_utc, ts(2026, 2, 12, 17, 30, 0));
         }
         {
             let mut conn = test_db();
@@ -658,7 +640,7 @@ mod tests {
                 crate::cli::Command::Stop(a) => a,
                 other => panic!("expected Stop, got {other:?}"),
             };
-            stop(&mut conn, fixed_now(), &args).expect("ok");
+            stop(&mut conn, &fixed_now(), &args).expect("ok");
             assert_eq!(punches(&conn).len(), 1);
             assert_eq!(punches(&conn)[0].kind, PunchKind::End);
             assert_eq!(notes(&conn).len(), 1);
@@ -671,7 +653,7 @@ mod tests {
         let mut conn = test_db();
         note(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &note_args(&["fixed migration runner bug"]),
         )
         .expect("ok");
@@ -686,7 +668,7 @@ mod tests {
     #[test]
     fn note_padded_body_is_trimmed() {
         let mut conn = test_db();
-        note(&mut conn, fixed_now(), &note_args(&["  did a thing  "])).expect("ok");
+        note(&mut conn, &fixed_now(), &note_args(&["  did a thing  "])).expect("ok");
         assert_eq!(notes(&conn)[0].body, "did a thing");
     }
 
@@ -694,15 +676,19 @@ mod tests {
     #[test]
     fn success_exits_zero() {
         let mut conn = test_db();
-        let r1 = start(&mut conn, fixed_now(), &punch_args(&[]));
+        let r1 = start(&mut conn, &fixed_now(), &punch_args(&[]));
         assert_eq!(crate::exit_code(&r1), 0);
 
         let mut conn2 = test_db();
-        let r2 = start(&mut conn2, fixed_now(), &punch_args(&["9:05", "note text"]));
+        let r2 = start(
+            &mut conn2,
+            &fixed_now(),
+            &punch_args(&["9:05", "note text"]),
+        );
         assert_eq!(crate::exit_code(&r2), 0);
 
         let mut conn3 = test_db();
-        let r3 = note(&mut conn3, fixed_now(), &note_args(&["standalone"]));
+        let r3 = note(&mut conn3, &fixed_now(), &note_args(&["standalone"]));
         assert_eq!(crate::exit_code(&r3), 0);
     }
 
@@ -712,8 +698,8 @@ mod tests {
     #[test]
     fn start_before_existing_start_accepted() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["14:00"])).expect("ok");
-        start(&mut conn, fixed_now(), &punch_args(&["09:00"])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&["14:00"])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&["09:00"])).expect("ok");
         let p = punches(&conn);
         assert_eq!(p.len(), 2);
         assert!(p.iter().all(|x| x.kind == PunchKind::Start));
@@ -723,7 +709,7 @@ mod tests {
     #[test]
     fn stop_before_its_start_accepted() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["14:00"])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&["14:00"])).expect("ok");
         let args = match Cli::try_parse_from(["mlm", "stop", "09:00"])
             .expect("parse")
             .command
@@ -731,7 +717,7 @@ mod tests {
             crate::cli::Command::Stop(a) => a,
             other => panic!("expected Stop, got {other:?}"),
         };
-        stop(&mut conn, fixed_now(), &args).expect("ok");
+        stop(&mut conn, &fixed_now(), &args).expect("ok");
         assert_eq!(punches(&conn).len(), 2);
     }
 
@@ -739,8 +725,8 @@ mod tests {
     #[test]
     fn f3_entry_order_accepted_verbatim() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["09:00"])).expect("ok");
-        start(&mut conn, fixed_now(), &punch_args(&["14:00"])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&["09:00"])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&["14:00"])).expect("ok");
         for (input, expect_hm) in [("18:00", (18, 0)), ("13:00", (13, 0))] {
             let args = match Cli::try_parse_from(["mlm", "stop", input])
                 .expect("parse")
@@ -749,7 +735,7 @@ mod tests {
                 crate::cli::Command::Stop(a) => a,
                 other => panic!("expected Stop, got {other:?}"),
             };
-            let r = stop(&mut conn, fixed_now(), &args);
+            let r = stop(&mut conn, &fixed_now(), &args);
             assert!(r.is_ok());
             let _ = expect_hm;
         }
@@ -770,7 +756,7 @@ mod tests {
     fn malformed_time_rejected() {
         for bad in ["25:00", "24:00", "9:75", "abc", "9:5:5", ""] {
             let mut conn = test_db();
-            let r = start(&mut conn, fixed_now(), &punch_args(&[bad]));
+            let r = start(&mut conn, &fixed_now(), &punch_args(&[bad]));
             let err = r.expect_err(&format!("expected error for {bad:?}"));
             assert!(
                 err.downcast_ref::<crate::time::TimeParseError>().is_some(),
@@ -788,7 +774,7 @@ mod tests {
                 crate::cli::Command::Stop(a) => a,
                 other => panic!("expected Stop, got {other:?}"),
             };
-            let r2 = stop(&mut conn2, fixed_now(), &args);
+            let r2 = stop(&mut conn2, &fixed_now(), &args);
             assert!(r2.is_err());
             assert!(punches(&conn2).is_empty());
         }
@@ -798,7 +784,11 @@ mod tests {
     #[test]
     fn malformed_time_with_note_writes_nothing() {
         let mut conn = test_db();
-        let r = start(&mut conn, fixed_now(), &punch_args(&["25:00", "some note"]));
+        let r = start(
+            &mut conn,
+            &fixed_now(),
+            &punch_args(&["25:00", "some note"]),
+        );
         assert!(r.is_err());
         assert!(punches(&conn).is_empty());
         assert!(notes(&conn).is_empty());
@@ -808,7 +798,7 @@ mod tests {
     #[test]
     fn time_error_precedes_note_error() {
         let mut conn = test_db();
-        let r = start(&mut conn, fixed_now(), &punch_args(&["25:00", "   "]));
+        let r = start(&mut conn, &fixed_now(), &punch_args(&["25:00", "   "]));
         let err = r.expect_err("expected error");
         assert!(err.downcast_ref::<crate::time::TimeParseError>().is_some());
         assert!(err.downcast_ref::<StorageError>().is_none());
@@ -820,15 +810,9 @@ mod tests {
     #[test]
     fn note_positional_after_time_is_never_reparsed_as_time() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["9:05", "25:00"])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&["9:05", "25:00"])).expect("ok");
         let p = punches(&conn);
-        assert_eq!(
-            p[0].at_utc,
-            Local
-                .with_ymd_and_hms(2026, 2, 12, 9, 5, 0)
-                .unwrap()
-                .with_timezone(&Utc)
-        );
+        assert_eq!(p[0].at_utc, ts(2026, 2, 12, 9, 5, 0));
         assert_eq!(notes(&conn)[0].body, "25:00");
     }
 
@@ -841,7 +825,7 @@ mod tests {
     fn standalone_empty_note_rejected() {
         for bad in EMPTY_NOTE_CASES {
             let mut conn = test_db();
-            let r = note(&mut conn, fixed_now(), &note_args(&[bad]));
+            let r = note(&mut conn, &fixed_now(), &note_args(&[bad]));
             let err = r.expect_err(&format!("expected error for {bad:?}"));
             assert!(
                 matches!(
@@ -860,7 +844,7 @@ mod tests {
     fn start_with_empty_note_leaves_no_punch() {
         for bad in EMPTY_NOTE_CASES {
             let mut conn = test_db();
-            let r = start(&mut conn, fixed_now(), &punch_args(&["9:05", bad]));
+            let r = start(&mut conn, &fixed_now(), &punch_args(&["9:05", bad]));
             let err = r.expect_err(&format!("expected error for {bad:?}"));
             assert!(
                 matches!(
@@ -885,7 +869,7 @@ mod tests {
             crate::cli::Command::Stop(a) => a,
             other => panic!("expected Stop, got {other:?}"),
         };
-        let r = stop(&mut conn, fixed_now(), &args);
+        let r = stop(&mut conn, &fixed_now(), &args);
         assert!(matches!(
             r.unwrap_err().downcast_ref::<StorageError>(),
             Some(StorageError::EmptyNote)
@@ -898,8 +882,8 @@ mod tests {
     #[test]
     fn empty_note_does_not_disturb_existing_rows() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["09:00"])).expect("seed ok");
-        let r = start(&mut conn, fixed_now(), &punch_args(&["10:00", "   "]));
+        start(&mut conn, &fixed_now(), &punch_args(&["09:00"])).expect("seed ok");
+        let r = start(&mut conn, &fixed_now(), &punch_args(&["10:00", "   "]));
         assert!(r.is_err());
         assert_eq!(punches(&conn).len(), 1);
         assert!(notes(&conn).is_empty());
@@ -920,7 +904,7 @@ mod tests {
         let mut conn = test_db();
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "-1", "09:00"]),
         )
         .expect("ok");
@@ -928,13 +912,7 @@ mod tests {
         let p = punches_for(&conn, yesterday);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].date, yesterday);
-        assert_eq!(
-            p[0].at_utc,
-            Local
-                .with_ymd_and_hms(2026, 2, 11, 9, 0, 0)
-                .unwrap()
-                .with_timezone(&Utc)
-        );
+        assert_eq!(p[0].at_utc, ts(2026, 2, 11, 9, 0, 0));
         assert!(punches(&conn).is_empty(), "nothing written against today");
     }
 
@@ -942,7 +920,7 @@ mod tests {
     #[test]
     fn backdated_start_without_time_is_rejected() {
         let mut conn = test_db();
-        let r = start(&mut conn, fixed_now(), &punch_args(&["--date", "-1"]));
+        let r = start(&mut conn, &fixed_now(), &punch_args(&["--date", "-1"]));
         let err = r.expect_err("expected error");
         assert!(
             matches!(
@@ -961,7 +939,7 @@ mod tests {
         let mut conn = test_db();
         let r = start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "2026-02-13", "09:00"]),
         );
         let err = r.expect_err("expected error");
@@ -976,7 +954,7 @@ mod tests {
     #[test]
     fn omitted_date_flag_behaves_like_before() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["09:00"])).expect("ok");
+        start(&mut conn, &fixed_now(), &punch_args(&["09:00"])).expect("ok");
         let p = punches(&conn);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].date, today());
@@ -992,13 +970,13 @@ mod tests {
         let mut conn = test_db();
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "-1", "09:00"]),
         )
         .expect("ok");
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "-1", "10:00"]),
         )
         .expect("ok");
@@ -1014,7 +992,7 @@ mod tests {
         let mut conn = test_db();
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "-1", "09:00", "kicked off migration"]),
         )
         .expect("ok");
@@ -1033,7 +1011,7 @@ mod tests {
         let mut conn = test_db();
         let r = start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "not-a-date", "25:00"]),
         );
         let err = r.expect_err("expected error");
@@ -1050,7 +1028,7 @@ mod tests {
         let mut conn = test_db();
         let r = start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "not-a-date"]),
         );
         let err = r.expect_err("expected error");
@@ -1072,7 +1050,7 @@ mod tests {
         let mut conn = test_db();
         stop(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &stop_args(&["--date", "-1", "17:30"]),
         )
         .expect("ok");
@@ -1081,13 +1059,7 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].kind, PunchKind::End);
         assert_eq!(p[0].date, yesterday);
-        assert_eq!(
-            p[0].at_utc,
-            Local
-                .with_ymd_and_hms(2026, 2, 11, 17, 30, 0)
-                .unwrap()
-                .with_timezone(&Utc)
-        );
+        assert_eq!(p[0].at_utc, ts(2026, 2, 11, 17, 30, 0));
         assert!(punches(&conn).is_empty(), "nothing written against today");
     }
 
@@ -1100,7 +1072,7 @@ mod tests {
         let mut conn = test_db();
         let r = note(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &note_args(&["--date", "not-a-date", "fixed a bug"]),
         );
         let err = r.expect_err("expected error");
@@ -1117,7 +1089,7 @@ mod tests {
         let mut conn = test_db();
         let r = note(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &note_args(&["--date", "2026-02-13", "fixed a bug"]),
         );
         let err = r.expect_err("expected error");
@@ -1142,7 +1114,7 @@ mod tests {
     #[test]
     fn backdated_stop_without_time_is_rejected() {
         let mut conn = test_db();
-        let r = stop(&mut conn, fixed_now(), &stop_args(&["--date", "-1"]));
+        let r = stop(&mut conn, &fixed_now(), &stop_args(&["--date", "-1"]));
         let err = r.expect_err("expected error");
         let is_required = matches!(
             err.downcast_ref::<crate::time::TimeParseError>(),
@@ -1161,7 +1133,7 @@ mod tests {
         let mut conn = test_db();
         let r = stop(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &stop_args(&["--date", "2026-02-13", "09:00"]),
         );
         let err = r.expect_err("expected error");
@@ -1177,7 +1149,7 @@ mod tests {
         let mut conn = test_db();
         let r = stop(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &stop_args(&["--date", "not-a-date", "25:00"]),
         );
         let err = r.expect_err("expected error");
@@ -1196,7 +1168,7 @@ mod tests {
         let mut conn = test_db();
         note(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &note_args(&["--date", "-3", "fixed a bug"]),
         )
         .expect("ok");
@@ -1206,7 +1178,7 @@ mod tests {
         assert_eq!(n[0].date, target);
         assert_eq!(n[0].body, "fixed a bug");
         // created_at_utc still reflects real now, not the backdated date.
-        assert_eq!(n[0].created_at_utc, fixed_now().with_timezone(&Utc));
+        assert_eq!(n[0].created_at_utc, fixed_now().timestamp());
         assert!(notes(&conn).is_empty(), "nothing written against today");
     }
 
@@ -1238,13 +1210,13 @@ mod tests {
         // Seed 4h in week 2026-05 (2026-01-27, 09:00-13:00).
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "2026-01-27", "09:00"]),
         )
         .expect("ok");
         stop(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &stop_args(&["--date", "2026-01-27", "13:00"]),
         )
         .expect("ok");
@@ -1254,7 +1226,7 @@ mod tests {
         // through the idle week 2026-06 (which itself then owes its own
         // full 2400m on top): 2160 + 2400 = 4560m = 76h 00m.
         let before =
-            crate::status::resolve(Some("2026-02-02"), fixed_now(), &conn).expect("resolve");
+            crate::status::resolve(Some("2026-02-02"), &fixed_now(), &conn).expect("resolve");
         assert!(
             before.week_line.contains("Total behind: 76h 00m"),
             "before: {}",
@@ -1266,13 +1238,13 @@ mod tests {
         // date).
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "-16", "14:00"]),
         )
         .expect("ok");
         stop(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &stop_args(&["--date", "-16", "16:00"]),
         )
         .expect("ok");
@@ -1282,7 +1254,7 @@ mod tests {
         // backdated stint's length, with no `status`/`week` action taken
         // beyond re-reading the same view.
         let after =
-            crate::status::resolve(Some("2026-02-02"), fixed_now(), &conn).expect("resolve");
+            crate::status::resolve(Some("2026-02-02"), &fixed_now(), &conn).expect("resolve");
         assert!(
             after.week_line.contains("Total behind: 74h 00m"),
             "after: {}",
@@ -1298,7 +1270,7 @@ mod tests {
         let conn = test_db();
         let r = delete_note(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_note_args(&["--date", "2026-02-13"]),
             &mut std::io::sink(),
         );
@@ -1315,7 +1287,7 @@ mod tests {
         let conn = test_db();
         let r = delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&["--date", "2026-02-13"]),
             &mut std::io::sink(),
         );
@@ -1332,7 +1304,7 @@ mod tests {
         let conn = test_db();
         let r = delete_note(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_note_args(&["--date", "not-a-date"]),
             &mut std::io::sink(),
         );
@@ -1348,7 +1320,7 @@ mod tests {
         let conn = test_db();
         let r = delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&["--date", "not-a-date"]),
             &mut std::io::sink(),
         );
@@ -1367,53 +1339,53 @@ mod tests {
     fn delete_list_and_recreate_lines_reach_the_writer() {
         let conn = test_db();
         for (kind, h) in [(PunchKind::Start, 9), (PunchKind::End, 17)] {
-            let at = NaiveTime::from_hms_opt(h, 0, 0).unwrap();
-            storage::insert_punch(&conn, kind, today(), at, &Local).expect("seed");
+            let at = Time::new(h as i8, 0, 0, 0).unwrap();
+            storage::insert_punch(&conn, kind, today(), at, &TimeZone::UTC).expect("seed");
         }
 
         let mut out = Vec::new();
-        delete_punch(&conn, fixed_now(), &delete_punch_args(&[]), &mut out).unwrap();
+        delete_punch(&conn, &fixed_now(), &delete_punch_args(&[]), &mut out).unwrap();
         assert_eq!(written(out), "1  start 09:00\n2  end 17:00\n");
 
         let mut out = Vec::new();
         let args = delete_punch_args(&["--date", "2026-02-11"]);
-        delete_punch(&conn, fixed_now(), &args, &mut out).unwrap();
+        delete_punch(&conn, &fixed_now(), &args, &mut out).unwrap();
         assert_eq!(written(out), "nothing to delete for 2026-02-11.\n");
 
         let mut out = Vec::new();
-        delete_punch(&conn, fixed_now(), &delete_punch_args(&["1"]), &mut out).unwrap();
+        delete_punch(&conn, &fixed_now(), &delete_punch_args(&["1"]), &mut out).unwrap();
         assert_eq!(written(out), "deleted. to recreate: mlm start 09:00\n");
     }
 
     #[test]
     fn delete_note_lines_reach_the_writer() {
         let conn = test_db();
-        let at = fixed_now().with_timezone(&Utc);
+        let at = fixed_now().timestamp();
         storage::insert_note(&conn, today(), "first", at).expect("seed");
         storage::insert_note(&conn, today(), "second", at).expect("seed");
 
         let mut out = Vec::new();
-        delete_note(&conn, fixed_now(), &delete_note_args(&[]), &mut out).unwrap();
+        delete_note(&conn, &fixed_now(), &delete_note_args(&[]), &mut out).unwrap();
         assert_eq!(written(out), "1  first\n2  second\n");
 
         let mut out = Vec::new();
         let args = delete_note_args(&["--date", "2026-02-11"]);
-        delete_note(&conn, fixed_now(), &args, &mut out).unwrap();
+        delete_note(&conn, &fixed_now(), &args, &mut out).unwrap();
         assert_eq!(written(out), "nothing to delete for 2026-02-11.\n");
 
         let mut out = Vec::new();
-        delete_note(&conn, fixed_now(), &delete_note_args(&["1"]), &mut out).unwrap();
+        delete_note(&conn, &fixed_now(), &delete_note_args(&["1"]), &mut out).unwrap();
         assert_eq!(written(out), "deleted. to recreate: mlm note 'first'\n");
     }
 
     #[test]
     fn delete_punch_keeps_the_delete_when_output_fails() {
         let conn = test_db();
-        let at = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
-        storage::insert_punch(&conn, PunchKind::Start, today(), at, &Local).expect("seed");
+        let at = civil::time(9, 0, 0, 0);
+        storage::insert_punch(&conn, PunchKind::Start, today(), at, &TimeZone::UTC).expect("seed");
         let mut full: &mut [u8] = &mut [];
         let err =
-            delete_punch(&conn, fixed_now(), &delete_punch_args(&["1"]), &mut full).unwrap_err();
+            delete_punch(&conn, &fixed_now(), &delete_punch_args(&["1"]), &mut full).unwrap_err();
         assert!(err.downcast_ref::<crate::OutputError>().is_some());
         assert!(punches(&conn).is_empty());
     }
@@ -1421,11 +1393,11 @@ mod tests {
     #[test]
     fn delete_note_keeps_the_delete_when_output_fails() {
         let conn = test_db();
-        let at = fixed_now().with_timezone(&Utc);
+        let at = fixed_now().timestamp();
         storage::insert_note(&conn, today(), "gone", at).expect("seed");
         let mut full: &mut [u8] = &mut [];
         let err =
-            delete_note(&conn, fixed_now(), &delete_note_args(&["1"]), &mut full).unwrap_err();
+            delete_note(&conn, &fixed_now(), &delete_note_args(&["1"]), &mut full).unwrap_err();
         assert!(err.downcast_ref::<crate::OutputError>().is_some());
         assert!(notes(&conn).is_empty());
     }
@@ -1445,8 +1417,8 @@ mod tests {
     fn quoting_round_trip_leading_flag_lookalike() {
         let body = "--verbose logging bug";
         let conn = test_db();
-        let id = storage::insert_note(&conn, today(), body, fixed_now().with_timezone(&Utc))
-            .expect("insert");
+        let id =
+            storage::insert_note(&conn, today(), body, fixed_now().timestamp()).expect("insert");
         let deleted = storage::delete_note(&conn, id).expect("delete");
         let line = note_recreate_line(&deleted, today());
         assert!(!line.contains("--date"));
@@ -1470,8 +1442,8 @@ mod tests {
     fn quoting_round_trip_embedded_quote() {
         let body = "it's a 'quoted' fix";
         let conn = test_db();
-        let id = storage::insert_note(&conn, today(), body, fixed_now().with_timezone(&Utc))
-            .expect("insert");
+        let id =
+            storage::insert_note(&conn, today(), body, fixed_now().timestamp()).expect("insert");
         let deleted = storage::delete_note(&conn, id).expect("delete");
         let line = note_recreate_line(&deleted, today());
 
@@ -1491,11 +1463,11 @@ mod tests {
     fn punch_recreate_line_uses_stop_not_end_verb() {
         let p = Punch {
             id: 1,
-            at_utc: Utc.with_ymd_and_hms(2026, 2, 12, 9, 0, 0).unwrap(),
+            at_utc: ts(2026, 2, 12, 9, 0, 0),
             date: today(),
             kind: PunchKind::End,
         };
-        let line = punch_recreate_line(&p, today(), &Local);
+        let line = punch_recreate_line(&p, today(), &TimeZone::UTC);
         assert!(line.contains("mlm stop "), "line was {line:?}");
         assert!(!line.contains("mlm end"), "line was {line:?}");
     }
@@ -1509,7 +1481,7 @@ mod tests {
     fn backslash_body_falls_back_to_plain_description() {
         let conn = test_db();
         let body = r"path C:\dir\file";
-        let id = storage::insert_note(&conn, d(2026, 2, 10), body, fixed_now().with_timezone(&Utc))
+        let id = storage::insert_note(&conn, d(2026, 2, 10), body, fixed_now().timestamp())
             .expect("insert");
         let deleted = storage::delete_note(&conn, id).expect("delete");
         let line = note_deleted_line(&deleted, today());
@@ -1522,7 +1494,7 @@ mod tests {
             id: 1,
             date: today(),
             body: r"a\b".to_string(),
-            created_at_utc: fixed_now().with_timezone(&Utc),
+            created_at_utc: fixed_now().timestamp(),
         };
         let line = note_deleted_line(&n, today());
         assert_eq!(
@@ -1539,7 +1511,7 @@ mod tests {
             id: 1,
             date: d(2026, 2, 10),
             body: "a\\b\r\n\nc\rd".to_string(),
-            created_at_utc: fixed_now().with_timezone(&Utc),
+            created_at_utc: fixed_now().timestamp(),
         };
         let line = note_deleted_line(&n, today());
         assert_eq!(line, "deleted note (2026-02-10): a\\b c d\n");
@@ -1551,7 +1523,7 @@ mod tests {
             id: 1,
             date: today(),
             body: "plain".to_string(),
-            created_at_utc: fixed_now().with_timezone(&Utc),
+            created_at_utc: fixed_now().timestamp(),
         };
         let line = note_deleted_line(&n, today());
         assert_eq!(line, "deleted. to recreate: mlm note 'plain'\n");
@@ -1562,7 +1534,7 @@ mod tests {
         let conn = test_db();
         let r = delete_note(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_note_args(&[]),
             &mut std::io::sink(),
         );
@@ -1575,7 +1547,7 @@ mod tests {
         let conn = test_db();
         let r = delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&[]),
             &mut std::io::sink(),
         );
@@ -1586,12 +1558,12 @@ mod tests {
     #[test]
     fn list_mode_never_mutates_storage_and_numbers_correctly_punch() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["09:00"])).expect("seed");
-        stop(&mut conn, fixed_now(), &stop_args(&["17:00"])).expect("seed");
+        start(&mut conn, &fixed_now(), &punch_args(&["09:00"])).expect("seed");
+        stop(&mut conn, &fixed_now(), &stop_args(&["17:00"])).expect("seed");
 
         let r = delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&[]),
             &mut std::io::sink(),
         );
@@ -1606,12 +1578,12 @@ mod tests {
     #[test]
     fn list_mode_never_mutates_storage_and_numbers_correctly_note() {
         let mut conn = test_db();
-        note(&mut conn, fixed_now(), &note_args(&["first note"])).expect("seed");
-        note(&mut conn, fixed_now(), &note_args(&["second note"])).expect("seed");
+        note(&mut conn, &fixed_now(), &note_args(&["first note"])).expect("seed");
+        note(&mut conn, &fixed_now(), &note_args(&["second note"])).expect("seed");
 
         let r = delete_note(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_note_args(&[]),
             &mut std::io::sink(),
         );
@@ -1630,12 +1602,12 @@ mod tests {
             &conn,
             PunchKind::Start,
             today(),
-            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            &Local,
+            civil::time(9, 0, 0, 0),
+            &TimeZone::UTC,
         )
         .expect("insert");
         let deleted_today = storage::delete_punch(&conn, id_today).expect("delete");
-        let line_today = punch_recreate_line(&deleted_today, today(), &Local);
+        let line_today = punch_recreate_line(&deleted_today, today(), &TimeZone::UTC);
         assert!(!line_today.contains("--date"));
 
         let other_date = d(2026, 2, 10);
@@ -1643,37 +1615,28 @@ mod tests {
             &conn,
             PunchKind::Start,
             other_date,
-            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            &Local,
+            civil::time(9, 0, 0, 0),
+            &TimeZone::UTC,
         )
         .expect("insert");
         let deleted_other = storage::delete_punch(&conn, id_other).expect("delete");
-        let line_other = punch_recreate_line(&deleted_other, today(), &Local);
+        let line_other = punch_recreate_line(&deleted_other, today(), &TimeZone::UTC);
         assert!(line_other.contains("--date 2026-02-10"));
     }
 
     #[test]
     fn delete_recreate_line_omits_date_for_today_includes_for_other_date_note() {
         let conn = test_db();
-        let id_today = storage::insert_note(
-            &conn,
-            today(),
-            "today note",
-            fixed_now().with_timezone(&Utc),
-        )
-        .expect("insert");
+        let id_today = storage::insert_note(&conn, today(), "today note", fixed_now().timestamp())
+            .expect("insert");
         let deleted_today = storage::delete_note(&conn, id_today).expect("delete");
         let line_today = note_recreate_line(&deleted_today, today());
         assert!(!line_today.contains("--date"));
 
         let other_date = d(2026, 2, 10);
-        let id_other = storage::insert_note(
-            &conn,
-            other_date,
-            "other note",
-            fixed_now().with_timezone(&Utc),
-        )
-        .expect("insert");
+        let id_other =
+            storage::insert_note(&conn, other_date, "other note", fixed_now().timestamp())
+                .expect("insert");
         let deleted_other = storage::delete_note(&conn, id_other).expect("delete");
         let line_other = note_recreate_line(&deleted_other, today());
         assert!(line_other.contains("--date 2026-02-10"));
@@ -1685,7 +1648,7 @@ mod tests {
             id: 1,
             date: d(2026, 2, 10),
             body: "fixed migration runner bug".to_string(),
-            created_at_utc: fixed_now().with_timezone(&Utc),
+            created_at_utc: fixed_now().timestamp(),
         };
         let line = note_recreate_line(&n, today());
         let date_idx = line.find("--date").expect("expected --date in line");
@@ -1699,12 +1662,12 @@ mod tests {
     #[test]
     fn delete_note_valid_id_removes_correct_row() {
         let mut conn = test_db();
-        note(&mut conn, fixed_now(), &note_args(&["first"])).expect("seed");
-        note(&mut conn, fixed_now(), &note_args(&["second"])).expect("seed");
+        note(&mut conn, &fixed_now(), &note_args(&["first"])).expect("seed");
+        note(&mut conn, &fixed_now(), &note_args(&["second"])).expect("seed");
 
         delete_note(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_note_args(&["1"]),
             &mut std::io::sink(),
         )
@@ -1718,12 +1681,12 @@ mod tests {
     #[test]
     fn delete_punch_valid_id_removes_correct_row() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["09:00"])).expect("seed");
-        stop(&mut conn, fixed_now(), &stop_args(&["17:00"])).expect("seed");
+        start(&mut conn, &fixed_now(), &punch_args(&["09:00"])).expect("seed");
+        stop(&mut conn, &fixed_now(), &stop_args(&["17:00"])).expect("seed");
 
         delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&["1"]),
             &mut std::io::sink(),
         )
@@ -1761,11 +1724,11 @@ mod tests {
     #[test]
     fn delete_note_id_zero_and_past_count_are_rejected() {
         let mut conn = test_db();
-        note(&mut conn, fixed_now(), &note_args(&["only note"])).expect("seed");
+        note(&mut conn, &fixed_now(), &note_args(&["only note"])).expect("seed");
 
         delete_note(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_note_args(&["0"]),
             &mut std::io::sink(),
         )
@@ -1774,7 +1737,7 @@ mod tests {
 
         delete_note(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_note_args(&["2"]),
             &mut std::io::sink(),
         )
@@ -1785,11 +1748,11 @@ mod tests {
     #[test]
     fn delete_punch_id_zero_and_past_count_are_rejected() {
         let mut conn = test_db();
-        start(&mut conn, fixed_now(), &punch_args(&["09:00"])).expect("seed");
+        start(&mut conn, &fixed_now(), &punch_args(&["09:00"])).expect("seed");
 
         delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&["0"]),
             &mut std::io::sink(),
         )
@@ -1798,7 +1761,7 @@ mod tests {
 
         delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&["2"]),
             &mut std::io::sink(),
         )
@@ -1813,20 +1776,20 @@ mod tests {
             &conn,
             d(2026, 2, 10),
             "on the 10th",
-            fixed_now().with_timezone(&Utc),
+            fixed_now().timestamp(),
         )
         .expect("seed");
         storage::insert_note(
             &conn,
             d(2026, 2, 11),
             "on the 11th",
-            fixed_now().with_timezone(&Utc),
+            fixed_now().timestamp(),
         )
         .expect("seed");
 
         delete_note(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_note_args(&["1", "--date", "2026-02-10"]),
             &mut std::io::sink(),
         )
@@ -1845,22 +1808,22 @@ mod tests {
             &conn,
             PunchKind::Start,
             d(2026, 2, 10),
-            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            &Local,
+            civil::time(9, 0, 0, 0),
+            &TimeZone::UTC,
         )
         .expect("seed");
         storage::insert_punch(
             &conn,
             PunchKind::Start,
             d(2026, 2, 11),
-            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            &Local,
+            civil::time(9, 0, 0, 0),
+            &TimeZone::UTC,
         )
         .expect("seed");
 
         delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&["1", "--date", "2026-02-10"]),
             &mut std::io::sink(),
         )
@@ -1871,10 +1834,9 @@ mod tests {
         assert_eq!(remaining.len(), 1);
     }
 
-    /// `chrono::Local` is UTC (zero offset, no DST) on every CI runner, so
-    /// a `Local`-based assertion would be tautological. `punch_recreate_line`
-    /// is generic over `Tz: chrono::TimeZone`, so this pins a real IANA zone
-    /// (`chrono_tz::Europe::Warsaw`) across its actual 2026 spring-forward
+    /// A UTC zone has no DST, so a UTC-based assertion would be
+    /// tautological. `punch_recreate_line` takes the zone as a parameter, so
+    /// this pins a Warsaw rule-string zone across its 2026 spring-forward
     /// transition (clocks jump from 01:59:59 to 03:00:00 local on
     /// 2026-03-29), mirroring `storage.rs`'s own D1/D2-style DST tests:
     /// one punch just before the transition (still UTC+1) and one just
@@ -1886,22 +1848,20 @@ mod tests {
         // 2026-03-29 01:30 Warsaw (still UTC+1) -> 2026-03-29T00:30:00Z.
         let before_transition = Punch {
             id: 1,
-            at_utc: Utc.with_ymd_and_hms(2026, 3, 29, 0, 30, 0).unwrap(),
+            at_utc: ts(2026, 3, 29, 0, 30, 0),
             date: d(2026, 3, 29),
             kind: PunchKind::Start,
         };
         // 2026-03-29 03:30 Warsaw (already UTC+2) -> 2026-03-29T01:30:00Z.
         let after_transition = Punch {
             id: 2,
-            at_utc: Utc.with_ymd_and_hms(2026, 3, 29, 1, 30, 0).unwrap(),
+            at_utc: ts(2026, 3, 29, 1, 30, 0),
             date: d(2026, 3, 29),
             kind: PunchKind::End,
         };
 
-        let line_before =
-            punch_recreate_line(&before_transition, today(), &chrono_tz::Europe::Warsaw);
-        let line_after =
-            punch_recreate_line(&after_transition, today(), &chrono_tz::Europe::Warsaw);
+        let line_before = punch_recreate_line(&before_transition, today(), &warsaw());
+        let line_after = punch_recreate_line(&after_transition, today(), &warsaw());
 
         assert!(
             line_before.contains("mlm start 01:30"),
@@ -1926,13 +1886,13 @@ mod tests {
         // on what will be the earliest tracked date.
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "2026-01-20", "09:00"]),
         )
         .expect("ok");
         stop(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &stop_args(&["--date", "2026-01-20", "11:00"]),
         )
         .expect("ok");
@@ -1942,13 +1902,13 @@ mod tests {
         // week's data is removed.
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["--date", "2026-01-27", "09:00"]),
         )
         .expect("ok");
         stop(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &stop_args(&["--date", "2026-01-27", "13:00"]),
         )
         .expect("ok");
@@ -1959,21 +1919,21 @@ mod tests {
         );
 
         let before =
-            crate::status::resolve(Some("2026-02-02"), fixed_now(), &conn).expect("resolve");
+            crate::status::resolve(Some("2026-02-02"), &fixed_now(), &conn).expect("resolve");
 
         // Delete both punches on the earliest date (start, then the new
         // position-1 end, since the listing re-numbers after each
         // delete).
         delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&["1", "--date", "2026-01-20"]),
             &mut std::io::sink(),
         )
         .expect("delete");
         delete_punch(
             &conn,
-            fixed_now(),
+            &fixed_now(),
             &delete_punch_args(&["1", "--date", "2026-01-20"]),
             &mut std::io::sink(),
         )
@@ -1986,13 +1946,13 @@ mod tests {
         );
 
         let after =
-            crate::status::resolve(Some("2026-02-02"), fixed_now(), &conn).expect("resolve");
+            crate::status::resolve(Some("2026-02-02"), &fixed_now(), &conn).expect("resolve");
         assert_ne!(before.week_line, after.week_line);
     }
 
     // --- §7.4 start stale-start warning --------------------------------
 
-    fn finding(date: NaiveDate, age_days: i64, kind: LookbackKind) -> LookbackEntry {
+    fn finding(date: Date, age_days: i64, kind: LookbackKind) -> LookbackEntry {
         LookbackEntry {
             finding: LookbackFinding {
                 date,
@@ -2011,7 +1971,8 @@ mod tests {
         warn_stale_starts(
             conn,
             today(),
-            fixed_now().with_timezone(&Utc),
+            fixed_now().timestamp(),
+            &TimeZone::UTC,
             written_id,
             &mut out,
         );
@@ -2023,13 +1984,13 @@ mod tests {
         let mut conn = test_db();
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["18:02", "--date", YESTERDAY]),
         )
         .expect("yesterday start");
         let (_, written_id) =
-            punch(&mut conn, fixed_now(), PunchKind::Start, &punch_args(&[])).expect("punch");
+            punch(&mut conn, &fixed_now(), PunchKind::Start, &punch_args(&[])).expect("punch");
 
         assert_eq!(
             warnings_after(&conn, written_id),
@@ -2043,14 +2004,14 @@ mod tests {
         for time in ["09:00", "10:00"] {
             punch(
                 &mut conn,
-                fixed_now(),
+                &fixed_now(),
                 PunchKind::Start,
                 &punch_args(&[time, "--date", YESTERDAY]),
             )
             .expect("yesterday start");
         }
         let (_, written_id) =
-            punch(&mut conn, fixed_now(), PunchKind::Start, &punch_args(&[])).expect("punch");
+            punch(&mut conn, &fixed_now(), PunchKind::Start, &punch_args(&[])).expect("punch");
 
         assert_eq!(
             warnings_after(&conn, written_id),
@@ -2063,7 +2024,7 @@ mod tests {
         let mut conn = test_db();
         let (_, first) = punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["09:00", "--date", "-1"]),
         )
@@ -2072,7 +2033,7 @@ mod tests {
 
         let (_, second) = punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["10:00", "--date", "-1"]),
         )
@@ -2148,7 +2109,7 @@ mod tests {
     #[test]
     fn start_stdout_stays_empty_and_exit_is_zero() {
         let mut conn = test_db();
-        let r = start(&mut conn, fixed_now(), &punch_args(&[]));
+        let r = start(&mut conn, &fixed_now(), &punch_args(&[]));
         assert_eq!(crate::exit_code(&r), 0);
     }
 
@@ -2214,14 +2175,15 @@ mod tests {
     fn read_failure_after_write_is_best_effort() {
         let mut conn = test_db();
         let (_, written_id) =
-            punch(&mut conn, fixed_now(), PunchKind::Start, &punch_args(&[])).expect("punch ok");
+            punch(&mut conn, &fixed_now(), PunchKind::Start, &punch_args(&[])).expect("punch ok");
         conn.execute_batch("DROP TABLE punches")
             .expect("drop table");
         let mut out = Vec::new();
         warn_stale_starts(
             &conn,
-            fixed_now().date_naive(),
-            fixed_now().with_timezone(&Utc),
+            fixed_now().date(),
+            fixed_now().timestamp(),
+            &TimeZone::UTC,
             written_id,
             &mut out,
         );
@@ -2245,20 +2207,20 @@ mod tests {
 
         stop(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &stop_args(&["17:00", "--date", stale_date]),
         )
         .expect("stop");
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["18:00", "--date", stale_date]),
         )
         .expect("start");
 
         let (target_date, written_id) = punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["08:00", "--date", stale_date]),
         )
@@ -2269,7 +2231,8 @@ mod tests {
         warn_stale_starts(
             &conn,
             today(),
-            fixed_now().with_timezone(&Utc),
+            fixed_now().timestamp(),
+            &TimeZone::UTC,
             written_id,
             &mut out,
         );
@@ -2289,7 +2252,7 @@ mod tests {
 
         start(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             &punch_args(&["09:00", "--date", stale_date]),
         )
         .expect("first start");
@@ -2299,7 +2262,7 @@ mod tests {
         // warn_stale_starts directly (start() hardcodes real stderr).
         let (_, written_id) = punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["10:00", "--date", stale_date]),
         )
@@ -2309,7 +2272,8 @@ mod tests {
         warn_stale_starts(
             &conn,
             today(),
-            fixed_now().with_timezone(&Utc),
+            fixed_now().timestamp(),
+            &TimeZone::UTC,
             written_id,
             &mut out,
         );
@@ -2328,7 +2292,7 @@ mod tests {
 
         let (_, written_id) = punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["09:00", "--date", stale_date]),
         )
@@ -2338,7 +2302,8 @@ mod tests {
         warn_stale_starts(
             &conn,
             today(),
-            fixed_now().with_timezone(&Utc),
+            fixed_now().timestamp(),
+            &TimeZone::UTC,
             written_id,
             &mut out,
         );
@@ -2347,13 +2312,14 @@ mod tests {
 
     // --- §7.4 stop orphaned-end warning --------------------------------
 
-    fn stop_warnings(conn: &Connection, date: NaiveDate) -> String {
+    fn stop_warnings(conn: &Connection, date: Date) -> String {
         let mut out = Vec::new();
         warn_orphaned_ends(
             conn,
             date,
             today(),
-            fixed_now().with_timezone(&Utc),
+            fixed_now().timestamp(),
+            &TimeZone::UTC,
             &mut out,
         );
         String::from_utf8(out).expect("utf8")
@@ -2364,14 +2330,14 @@ mod tests {
         let mut conn = test_db();
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["22:00", "--date", "2026-02-10"]),
         )
         .expect("start");
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::End,
             &stop_args(&["14:16"]),
         )
@@ -2389,14 +2355,14 @@ mod tests {
         let mut conn = test_db();
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["09:00"]),
         )
         .expect("start");
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::End,
             &stop_args(&["17:00"]),
         )
@@ -2409,14 +2375,14 @@ mod tests {
         let mut conn = test_db();
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::Start,
             &punch_args(&["22:00", "--date", YESTERDAY]),
         )
         .expect("start");
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::End,
             &stop_args(&["01:00"]),
         )
@@ -2443,7 +2409,7 @@ mod tests {
         let mut conn = test_db();
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::End,
             &stop_args(&["14:16"]),
         )
@@ -2461,7 +2427,7 @@ mod tests {
         let mut conn = test_db();
         punch(
             &mut conn,
-            fixed_now(),
+            &fixed_now(),
             PunchKind::End,
             &stop_args(&["14:16"]),
         )
@@ -2471,12 +2437,13 @@ mod tests {
             &conn,
             today(),
             today(),
-            fixed_now().with_timezone(&Utc),
+            fixed_now().timestamp(),
+            &TimeZone::UTC,
             &mut full,
         );
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).expect("test fixture is a real time")
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).expect("test fixture is a real time")
     }
 }

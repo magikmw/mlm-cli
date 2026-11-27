@@ -9,7 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 use rusqlite::Connection;
 
 use crate::anomalies::DateBuckets;
@@ -21,12 +22,12 @@ use crate::week::{self, WeekAccounting, WeekLedger};
 /// Punches bucketed by local date. Only dates that have punches are keys.
 #[derive(Debug, Clone, Default)]
 pub struct PunchBuckets {
-    by_date: BTreeMap<NaiveDate, Vec<Punch>>,
+    by_date: BTreeMap<Date, Vec<Punch>>,
 }
 
 impl PunchBuckets {
     pub fn from_punches(punches: &[Punch]) -> Self {
-        let mut by_date: BTreeMap<NaiveDate, Vec<Punch>> = BTreeMap::new();
+        let mut by_date: BTreeMap<Date, Vec<Punch>> = BTreeMap::new();
         for p in punches {
             by_date.entry(p.date).or_default().push(*p);
         }
@@ -34,22 +35,22 @@ impl PunchBuckets {
     }
 
     /// The date's punches, an empty slice when it has none.
-    pub fn day(&self, date: NaiveDate) -> &[Punch] {
+    pub fn day(&self, date: Date) -> &[Punch] {
         self.by_date.get(&date).map_or(&[], Vec::as_slice)
     }
 
     /// The previous, own and next day buckets for `date`.
-    pub fn trio(&self, date: NaiveDate) -> DateBuckets<'_> {
+    pub fn trio(&self, date: Date) -> DateBuckets<'_> {
         DateBuckets {
-            prev: date.pred_opt().map_or(&[], |d| self.day(d)),
+            prev: date.yesterday().ok().map_or(&[], |d| self.day(d)),
             day: self.day(date),
-            next: date.succ_opt().map_or(&[], |d| self.day(d)),
+            next: date.tomorrow().ok().map_or(&[], |d| self.day(d)),
         }
     }
 
     /// Dates that have punches within `[from, to]`, ascending. Empty when
     /// `from > to`.
-    pub fn dates_in(&self, from: NaiveDate, to: NaiveDate) -> impl Iterator<Item = NaiveDate> + '_ {
+    pub fn dates_in(&self, from: Date, to: Date) -> impl Iterator<Item = Date> + '_ {
         let range = (from <= to).then(|| self.by_date.range(from..=to));
         range.into_iter().flatten().map(|(date, _)| *date)
     }
@@ -65,7 +66,7 @@ pub struct History {
     /// after the shown week's end.
     pub buckets: PunchBuckets,
     /// Earliest date with a punch or a note.
-    pub earliest_date: Option<NaiveDate>,
+    pub earliest_date: Option<Date>,
     /// Today's running-stint minutes. Zero unless today's week is the
     /// shown week or an earlier one.
     pub live_minutes: i64,
@@ -83,8 +84,8 @@ impl History {
 pub fn load_history(
     conn: &Connection,
     shown: WeekId,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    today: Date,
+    now_utc: Timestamp,
 ) -> anyhow::Result<History> {
     let earliest_date = storage::earliest_data_date(conn)?;
     let start_week = walk_start(earliest_date, shown);
@@ -105,7 +106,7 @@ pub fn load_history(
     })
 }
 
-fn walk_start(earliest: Option<NaiveDate>, shown: WeekId) -> WeekId {
+fn walk_start(earliest: Option<Date>, shown: WeekId) -> WeekId {
     earliest
         .map(WeekId::from_date)
         .map_or(shown, |week| week.min(shown))
@@ -113,11 +114,11 @@ fn walk_start(earliest: Option<NaiveDate>, shown: WeekId) -> WeekId {
 
 /// The walked dates padded by one day each side, so a stint crossing
 /// midnight at either edge still resolves.
-fn read_range(start_week: WeekId, shown: WeekId) -> (NaiveDate, NaiveDate) {
+fn read_range(start_week: WeekId, shown: WeekId) -> (Date, Date) {
     let (start, end) = (start_week.start(), shown.end());
     (
-        start.pred_opt().unwrap_or(start),
-        end.succ_opt().unwrap_or(end),
+        start.yesterday().unwrap_or(start),
+        end.tomorrow().unwrap_or(end),
     )
 }
 
@@ -125,9 +126,9 @@ fn read_range(start_week: WeekId, shown: WeekId) -> (NaiveDate, NaiveDate) {
 /// `[from, to]`. Padding days outside that span never count.
 fn worked_by_week(
     buckets: &PunchBuckets,
-    from: NaiveDate,
-    to: NaiveDate,
-    now_utc: DateTime<Utc>,
+    from: Date,
+    to: Date,
+    now_utc: Timestamp,
 ) -> BTreeMap<WeekId, i64> {
     let mut worked: BTreeMap<WeekId, i64> = BTreeMap::new();
     for date in buckets.dates_in(from, to) {
@@ -141,12 +142,7 @@ fn worked_by_week(
 /// Today's running-stint minutes, zero when today's week is after `shown`.
 /// The most recent open start dated today, classified with its neighbours
 /// so a splice with tomorrow's orphaned end applies.
-fn live_for(
-    buckets: &PunchBuckets,
-    today: NaiveDate,
-    shown: WeekId,
-    now_utc: DateTime<Utc>,
-) -> i64 {
+fn live_for(buckets: &PunchBuckets, today: Date, shown: WeekId, now_utc: Timestamp) -> i64 {
     if WeekId::from_date(today) > shown {
         return 0;
     }
@@ -159,7 +155,7 @@ fn live_for(
 /// enters before carry is walked, so a later week's carry-in reflects it.
 fn credit_live(
     worked_by_week: &mut BTreeMap<WeekId, i64>,
-    today: NaiveDate,
+    today: Date,
     through: WeekId,
     live: i64,
 ) {
@@ -172,7 +168,7 @@ fn credit_live(
 /// The earliest data week anchors the walk (notes count), each override
 /// is recorded, and every week with punches gets its worked minutes.
 fn build_ledger(
-    earliest: Option<NaiveDate>,
+    earliest: Option<Date>,
     worked: BTreeMap<WeekId, i64>,
     targets: Vec<(WeekId, i64)>,
 ) -> WeekLedger {
@@ -194,16 +190,17 @@ mod tests {
     use super::*;
     use crate::db;
     use crate::storage::{PunchKind, punch_from_local};
+    use crate::test_support::ts;
     use crate::week::WeekData;
-    use chrono::{Local, NaiveTime, TimeZone};
-    use chrono_tz::UTC as TZ_UTC;
+    use jiff::civil::Time;
+    use jiff::tz::TimeZone;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).expect("test fixture is a real time")
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).expect("test fixture is a real time")
     }
 
     fn wk(y: i32, w: u32) -> WeekId {
@@ -216,21 +213,22 @@ mod tests {
         conn
     }
 
-    fn now_utc(y: i32, m: u32, day: u32, h: u32, mi: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(y, m, day, h, mi, 0).unwrap()
+    fn now_utc(y: i32, m: u32, day: u32, h: u32, mi: u32) -> Timestamp {
+        ts(y, m, day, h, mi, 0)
     }
 
-    fn put(conn: &Connection, kind: PunchKind, date: NaiveDate, h: u32, m: u32) {
-        storage::insert_punch(conn, kind, date, t(h, m), &TZ_UTC).expect("insert punch");
+    fn put(conn: &Connection, kind: PunchKind, date: Date, h: u32, m: u32) {
+        storage::insert_punch(conn, kind, date, t(h, m), &TimeZone::UTC).expect("insert punch");
     }
 
-    fn span(conn: &Connection, date: NaiveDate, from: (u32, u32), to: (u32, u32)) {
+    fn span(conn: &Connection, date: Date, from: (u32, u32), to: (u32, u32)) {
         put(conn, PunchKind::Start, date, from.0, from.1);
         put(conn, PunchKind::End, date, to.0, to.1);
     }
 
-    fn fixture_punch(id: i64, date: NaiveDate, h: u32, m: u32) -> Punch {
-        punch_from_local(id, PunchKind::Start, date, t(h, m), &Local).expect("fixture punch")
+    fn fixture_punch(id: i64, date: Date, h: u32, m: u32) -> Punch {
+        punch_from_local(id, PunchKind::Start, date, t(h, m), &TimeZone::UTC)
+            .expect("fixture punch")
     }
 
     // ---- PunchBuckets ----
@@ -277,7 +275,7 @@ mod tests {
             fixture_punch(4, d(2026, 2, 9), 11, 0),
         ];
         let b = PunchBuckets::from_punches(&punches);
-        let got: Vec<NaiveDate> = b.dates_in(d(2026, 2, 9), d(2026, 2, 12)).collect();
+        let got: Vec<Date> = b.dates_in(d(2026, 2, 9), d(2026, 2, 12)).collect();
         assert_eq!(got, vec![d(2026, 2, 9), d(2026, 2, 12)]);
     }
 
@@ -341,8 +339,8 @@ mod tests {
         let conn = test_db();
         let week = wk(2026, 7);
         let dates = week.dates();
-        span(&conn, dates[0].pred_opt().unwrap(), (9, 0), (11, 0));
-        span(&conn, dates[6].succ_opt().unwrap(), (9, 0), (10, 30));
+        span(&conn, dates[0].yesterday().unwrap(), (9, 0), (11, 0));
+        span(&conn, dates[6].tomorrow().unwrap(), (9, 0), (10, 30));
         span(&conn, dates[2], (9, 0), (17, 0));
 
         let h = load_history(
@@ -455,7 +453,7 @@ mod tests {
             now_utc(2026, 2, 12, 18, 0),
         )
         .expect("load");
-        let dates: Vec<NaiveDate> = h.buckets.dates_in(d(1000, 1, 1), d(9999, 12, 31)).collect();
+        let dates: Vec<Date> = h.buckets.dates_in(d(1000, 1, 1), d(9999, 12, 31)).collect();
         assert_eq!(dates, vec![d(2026, 2, 3)]);
         assert!(h.accounting(wk(9000, 1)).carry_in < 0);
     }

@@ -199,7 +199,9 @@ mod unix {
 
     use std::process::{ChildStdin, Stdio};
 
-    use chrono::{DateTime, Datelike, NaiveDateTime, TimeDelta, Timelike, Utc};
+    use jiff::civil::DateTime;
+    use jiff::tz::TimeZone;
+    use jiff::{SignedDuration, Timestamp};
 
     /// The write end of a pipe whose read end is already closed. A helper
     /// process holds the read end as its stdin and exits. Taking `stdin`
@@ -320,30 +322,35 @@ mod unix {
     /// 30 minutes from each edge. The standard offset puts `now` at 12:MM
     /// local standard time, so the repeated hour stays inside one local
     /// date. Also returns that standard wall time.
-    fn repeated_hour_tz(now: DateTime<Utc>, pass: Pass) -> (String, NaiveDateTime) {
-        let std_hours = 12 - i64::from(now.hour());
-        let wall = floor(now).naive_utc() + TimeDelta::hours(std_hours);
+    fn repeated_hour_tz(now: Timestamp, pass: Pass) -> (String, DateTime) {
+        let utc = TimeZone::UTC.to_datetime(floor(now));
+        let std_hours = 12 - i64::from(utc.hour());
+        let wall = utc
+            .checked_add(SignedDuration::from_hours(std_hours))
+            .expect("wall time in range");
         let t = match pass {
-            Pass::First => wall + TimeDelta::minutes(30),
-            Pass::Second => wall - TimeDelta::minutes(30),
-        };
-        let end = t + TimeDelta::hours(1);
+            Pass::First => wall.checked_add(SignedDuration::from_mins(30)),
+            Pass::Second => wall.checked_sub(SignedDuration::from_mins(30)),
+        }
+        .expect("in range");
+        let end = t
+            .checked_add(SignedDuration::from_hours(1))
+            .expect("in range");
 
         // POSIX offsets count hours west of UTC.
         let tz = format!(
             "AAA{}BBB{},0/0,{}/{}",
             -std_hours,
             -(std_hours + 1),
-            end.ordinal0(),
-            end.format("%H:%M")
+            end.date().day_of_year() - 1,
+            end.strftime("%H:%M")
         );
         (tz, wall)
     }
 
-    fn floor(t: DateTime<Utc>) -> DateTime<Utc> {
-        t.with_second(0)
-            .and_then(|t| t.with_nanosecond(0))
-            .expect("UTC has every minute")
+    fn floor(t: Timestamp) -> Timestamp {
+        let s = t.as_second();
+        Timestamp::from_second(s - s.rem_euclid(60)).expect("floor of a clock instant is in range")
     }
 
     fn status_in(db: &Path, tz: &str) {
@@ -358,14 +365,14 @@ mod unix {
 
     #[test]
     fn repeated_hour_first_pass_status_exits_zero() {
-        let (tz, _) = repeated_hour_tz(Utc::now(), Pass::First);
+        let (tz, _) = repeated_hour_tz(Timestamp::now(), Pass::First);
         let (_dir, db) = fresh();
         status_in(&db, &tz);
     }
 
     #[test]
     fn repeated_hour_second_pass_status_and_untyped_start() {
-        let before = Utc::now();
+        let before = Timestamp::now();
         let (tz, wall) = repeated_hour_tz(before, Pass::Second);
         let (_dir, db) = fresh();
         status_in(&db, &tz);
@@ -374,7 +381,7 @@ mod unix {
             .env("TZ", &tz)
             .output()
             .expect("failed to run mlm binary");
-        let after = Utc::now();
+        let after = Timestamp::now();
         assert_eq!(o.status.code(), Some(0), "{o:?}");
         assert_eq!(err(&o), "");
         assert_eq!(out(&o), "");
@@ -385,13 +392,11 @@ mod unix {
         assert_eq!(kind, "start");
 
         // Storage takes the first pass, one hour before the captured minute.
-        let stored = DateTime::parse_from_rfc3339(at_utc)
-            .expect("rfc 3339")
-            .with_timezone(&Utc);
-        let lo = floor(before) - TimeDelta::hours(1);
-        let hi = floor(after) - TimeDelta::hours(1);
+        let stored: Timestamp = at_utc.parse().expect("rfc 3339");
+        let lo = floor(before) - SignedDuration::from_hours(1);
+        let hi = floor(after) - SignedDuration::from_hours(1);
         assert!(lo <= stored && stored <= hi, "{stored} not in {lo}..={hi}");
-        assert_eq!(*date, wall.format("%Y-%m-%d").to_string());
+        assert_eq!(*date, wall.strftime("%Y-%m-%d").to_string());
     }
 
     fn punch_rows(db: &Path) -> Vec<(String, String, String)> {

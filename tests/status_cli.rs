@@ -152,10 +152,7 @@ fn t15_malformed_date_exits_nonzero_with_stderr_message() {
 /// code's timezone source), not evidence of a Windows-specific bug in
 /// mlm's own conversion logic — storage.rs's explicit-Tz DST tests
 /// above already cover the actual conversion math portably.
-#[cfg_attr(
-    windows,
-    ignore = "TZ env var does not control chrono::Local on Windows; see doc comment"
-)]
+#[cfg_attr(windows, ignore = "TZ is not honored on Windows; see doc comment")]
 #[test]
 fn dst_transition_is_shown_correctly_end_to_end_via_status() {
     let dir = TempDir::new().expect("temp dir");
@@ -220,12 +217,12 @@ fn status_accepts_negative_number_shorthand_at_the_clap_layer() {
         .split_whitespace()
         .nth(1)
         .expect("today date token");
-    let today = chrono::NaiveDate::parse_from_str(today_date, "%Y-%m-%d").expect("parse today");
-    let yesterday = today - chrono::Days::new(1);
+    let today = jiff::civil::Date::strptime("%Y-%m-%d", today_date).expect("parse today");
+    let yesterday = today - jiff::Span::new().days(1);
     seed_punch(
         &db_path,
-        &format!("{}T09:00:00Z", yesterday.format("%Y-%m-%d")),
-        &yesterday.format("%Y-%m-%d").to_string(),
+        &format!("{}T09:00:00Z", yesterday.strftime("%Y-%m-%d")),
+        &yesterday.strftime("%Y-%m-%d").to_string(),
         "start",
     );
 
@@ -237,7 +234,7 @@ fn status_accepts_negative_number_shorthand_at_the_clap_layer() {
     );
     let out = stdout(&output);
     assert!(
-        out.contains(&yesterday.format("%Y-%m-%d").to_string()),
+        out.contains(&yesterday.strftime("%Y-%m-%d").to_string()),
         "status -1 should show yesterday's date, got: {out:?}"
     );
 }
