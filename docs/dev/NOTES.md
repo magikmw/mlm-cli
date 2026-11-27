@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 181
+- **Next entry**: 182
 - **Last release**: `v0.5.1`
 - **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (spec review round 2), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Active changeset**: `jiff-migration` (spec locked, phase 5), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2519,6 +2519,40 @@ something existing users rely on, and nothing touches first-run output.
 
 `MLM_TZ` and the zone error are new mechanisms added in the fold, so a
 second review round runs, scoped to §3.2 and its tests.
+
+### 181. jiff-migration round-2 review folded, spec locked
+
+Review: `plans/reports/jiff-migration-spec-round2-review.md`, F1-F8
+and G1-G8. No user decision needed.
+
+- F1: `--help` and `--version` need no zone. Any other run with no
+  zone exits 1, even when its arguments also hold a usage error. One
+  rule, and a broken zone has to be fixed either way.
+- F2: every CLI harness removes `MLM_TZ` and pins `TZ`.
+- F3: a non-UTF-8 value counts as unknown. `Etc/Unknown` set on
+  purpose is dropped, since nobody types it by accident.
+- F4: "`TZ` wins over OS" uses a fixed-offset POSIX rule. The no-zone
+  error is a unit test with an injected resolver. Tests added for
+  help/version and a usage error under a bad zone, and for exact text.
+- F5, F6: entry 180's "week `9999-52` out of range" is reversed.
+  `from_date` and `next` still produce that week, so rejecting it at
+  parse left panics on other paths. The week now ends on 9999-12-31
+  instead, one rule for every path. The misleading "week number must
+  be 1 or greater" text for out-of-range years is existing behavior,
+  so it stays.
+- F7: the gap-midnight rule moves out of "Unchanged" into §3.3, with
+  "starts at the gap's end" as the definition.
+- F8: unit-test DST zones come from POSIX rule strings.
+- G1: `MLM_TZ` takes IANA names only, stated in §3.2.
+- G5: no way to print the chosen zone. That would be a new mechanism,
+  so it is a §1.1 non-goal.
+- Dropped: G2 (case sensitivity by platform), G3 (already in §3.2),
+  G4 (echoing the value is the design), G6 (a zone switch re-bucketing
+  only new rows already happens with `TZ`), G7 and G8 (covered above).
+
+Spec locked. Provisional task count: 2-3, because the type swap
+crosses every module and the zone resolver is its own unit. Phase 5
+decides.
 
 ## Open questions (still need answers)
 

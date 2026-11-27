@@ -2,10 +2,12 @@
 
 **Baseline**: written against `v0.5.1` (`143ccc9`).
 **Branch**: `jiff-migration`.
-**Status**: draft, review folded (NOTES.md entry 180).
-**Input**: NOTES.md entry 179, the candidate analysis in
-`docs/dev/plans/reports/jiff-migration-analysis.md` and the spec review
-in `docs/dev/plans/reports/jiff-migration-spec-review.md`.
+**Status**: locked 2026-11-27 after two review rounds
+(`docs/dev/plans/reports/jiff-migration-spec-review.md` and
+`jiff-migration-spec-round2-review.md`, folded in NOTES.md entries 180
+and 181).
+**Input**: NOTES.md entry 179 and the candidate analysis in
+`docs/dev/plans/reports/jiff-migration-analysis.md`.
 
 ## 1. Summary
 
@@ -22,10 +24,14 @@ changes in three ways (§3.2):
 - Windows reads `TZ`, as Linux and macOS already do
 - a zone mlm cannot determine is an error, not a silent fallback
 
+Two rare edges change too (§3.3): week `9999-52` ends on 9999-12-31,
+and a day whose midnight is skipped starts at its first real instant.
+
 ## 1.1 Non-goals
 
 - No change to output, wording, exit codes or error messages beyond
   §3.2 and §3.3.
+- No way to print which zone mlm chose.
 - No change to stored formats and no schema migration. Databases
   written by `v0.5.1` and earlier open and read the same.
 - No `rusqlite` time feature. Dates and instants stay hand-formatted
@@ -63,8 +69,7 @@ None.
 - The spring-forward gap error keeps its text, with the local time
   written as `YYYY-MM-DD HH:MM:SS`.
 - Parsing of `TIME`, `DURATION`, `DATE`, `WEEK_ID` and `MONTH`,
-  including ISO week numbering and the `-N` relative ids, except
-  §3.1.1.
+  including ISO week numbering and the `-N` relative ids.
 - Stored values: `at_utc` as `%Y-%m-%dT%H:%M:%SZ`, `date` as
   `%Y-%m-%d`, and every other date column as today.
 - The DST rules of SPEC.md §2.1. Every conversion uses the offset of
@@ -76,21 +81,6 @@ None.
     `TIME` and for the current time alike.
 - Minute flooring of the current time.
 
-#### 3.1.1 Range edge
-
-`jiff` dates end at 9999-12-31.
-
-- Month `9999-12` keeps working and ends on 9999-12-31.
-- Week `9999-52` ends in year 10000, so it becomes out of range, with
-  the same error as any other out-of-range week id.
-- A `-N` offset past the representable range keeps its existing
-  out-of-range error. No input panics.
-
-#### 3.1.2 Midnight in a gap
-
-In a zone whose midnight falls in a spring-forward gap, a day starts at
-its first real instant.
-
 ### 3.2 Local zone
 
 mlm picks its zone from the first of these that is set:
@@ -101,10 +91,12 @@ mlm picks its zone from the first of these that is set:
 
 Rules:
 
+- `MLM_TZ` takes IANA names only. POSIX rule strings and zone file
+  paths go in `TZ`.
 - An empty `MLM_TZ` counts as unset, as with `MLM_DB_PATH`.
 - An empty `TZ` means UTC, as today.
-- A set value that names no known zone is an error. mlm never falls
-  through to the next source.
+- A set value that names no known zone, or is not valid UTF-8, is an
+  error. mlm never falls through to the next source.
 - When no source yields a zone, that is an error too. This covers a
   Windows zone with no IANA mapping and a Unix host with no usable
   `/etc/localtime`.
@@ -113,7 +105,9 @@ Rules:
   `error: can't determine the local time zone; set MLM_TZ to an IANA
   name such as Europe/Warsaw`. When a set value caused it, the line
   also names that variable and value.
-- `--help` and `--version` work without a zone.
+- `--help` and `--version` work without a zone. Every other run
+  reports a zone failure with exit 1, even when its arguments also
+  hold a usage error.
 
 Against `v0.5.1`:
 
@@ -124,7 +118,18 @@ Against `v0.5.1`:
 - A Linux host with `/etc/timezone` but no `/etc/localtime` got its
   zone from `/etc/timezone`. It is now an error, and `MLM_TZ` fixes it.
 
-### 3.3 Dependencies
+### 3.3 Edges that change
+
+- `jiff` dates end at 9999-12-31. Week `9999-52` used to end on
+  10000-01-02, and now ends on 9999-12-31. Every path that builds or
+  walks that week uses the shortened end. Month `9999-12` is unchanged.
+- A `-N` offset past the representable range keeps its existing
+  out-of-range error. No input panics.
+- In a zone whose midnight falls in a spring-forward gap, a day now
+  starts at the gap's end, its first real instant. `v0.5.1` read the
+  missing midnight as UTC. Only zones that skip midnight see this.
+
+### 3.4 Dependencies
 
 - `chrono` and `chrono-tz` leave `Cargo.toml` and `Cargo.lock`. No
   other crate pulls them in.
@@ -138,29 +143,36 @@ Against `v0.5.1`:
 ## 4. Testing
 
 - The existing suite is the oracle for §3.1. Expected user-visible
-  strings and stored values never change, except for week `9999-52`
-  under §3.1.1.
+  strings and stored values never change.
 - Tests may change types, zone lookups, and assertions on internal
   values whose rendering differs between libraries.
-- Unit tests that need a real zone with DST (`Europe/Warsaw`,
-  `America/New_York`) get it without reading the host's tz database.
+- Unit tests that need a zone with DST build it from a POSIX rule
+  string, so they never read the host's tz database.
+- Every CLI test harness removes `MLM_TZ` from the child's environment
+  and pins `TZ`, so a developer's own setting can't leak in.
 - `tests/status_cli.rs` loses its Windows `ignore` attribute and runs
   on all five CI targets. Its doc comment drops the Windows rationale.
   The `#[cfg(unix)]` tests in `tests/panic_fixes_cli.rs` stay
   Unix-only.
-- New tests pin §3.2:
-  - `MLM_TZ` wins over `TZ`, and `TZ` wins over the OS zone
-  - an unknown `MLM_TZ` and an unknown `TZ` each exit 1 with the zone
-    error and write nothing
+- New CLI tests pin §3.2:
+  - `MLM_TZ` wins over `TZ`
+  - `TZ` set to a fixed-offset POSIX rule wins over the OS zone
+  - an unknown `MLM_TZ` and an unknown `TZ` each exit 1 with the exact
+    zone error and write nothing
   - an empty `MLM_TZ` counts as unset
-- New tests pin §3.1.1 and §3.1.2.
+  - `--help` and `--version` exit 0 with an unknown `MLM_TZ`
+  - a usage error with an unknown `MLM_TZ` exits 1 with the zone error
+- A unit test pins the "no source yields a zone" error through an
+  injected resolver, since CI hosts can't be made to lack a zone.
+- New tests pin each §3.3 edge.
 - The coverage ratchet and complexity gate hold.
 - `cargo deny --locked check advisories licenses` passes locally.
 
 ## 5. Docs
 
 - SPEC.md §2.1 names `jiff` in place of `chrono` and states §3.2.
-- SPEC.md states §3.1.1 where it defines week ids.
+- SPEC.md states §3.3's week `9999-52` end where it defines week ids,
+  and the gap-midnight rule in §2.1.
 - README.md documents `MLM_TZ` next to `MLM_DB_PATH`, and its Stack
   list names `jiff`.
 - Code comments that name `chrono` or its quirks are rewritten or
@@ -170,4 +182,5 @@ Against `v0.5.1`:
 
 ## Interaction with the project spec
 
-- SPEC.md §2.1 changes per §5, and the week-id section gains §3.1.1.
+- SPEC.md §2.1 and the week-id section change per §5. No other
+  section changes.
