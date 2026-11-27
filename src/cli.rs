@@ -389,7 +389,8 @@ impl ParseFailure {
 pub type ZoneProvider<'a> = &'a dyn Fn() -> anyhow::Result<TimeZone>;
 
 /// `Cli` and the local zone from raw arguments (argv[0] included). The
-/// provider runs at most once, and never for help or version.
+/// provider runs at most once, and never for help or version. A usage
+/// error reports a zone failure first (exit 1).
 pub fn parse(args: &[OsString], zone: ZoneProvider<'_>) -> Result<(Cli, TimeZone), ParseFailure> {
     let cli = command()
         .try_get_matches_from(args)

@@ -17,7 +17,8 @@ fn run() -> i32 {
     // Help, version and usage errors go through `ParseFailure::report`
     // (exit 0 for help/version, 2 for usage errors).
     let args: Vec<OsString> = std::env::args_os().collect();
-    let provider = || -> anyhow::Result<TimeZone> { Ok(TimeZone::system()) };
+    let provider =
+        || -> anyhow::Result<TimeZone> { mlm::zone::resolve().map_err(anyhow::Error::from) };
     let (cli, tz) = match cli::parse(&args, &provider) {
         Ok(parsed) => parsed,
         Err(failure) => return failure.report(),
