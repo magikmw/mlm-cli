@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 179
-- **Last release**: `v0.5.0`
-- **`main`**: `v0.5.0`
-- **Active changeset**: none. `release-ci-check`, `changelog-noise` and `deny-schedule` merged to `main`, unreleased. Everything through `deny-check` shipped in `v0.5.0`
+- **Next entry**: 180
+- **Last release**: `v0.5.1`
+- **`main`**: `v0.5.1`
+- **Active changeset**: `jiff-migration` (brainstorm), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2456,6 +2456,26 @@ SPEC.md and PLAN.md:
 - CI green on all five targets.
 - A manual Advisories run went green, so `deny.toml` works under the
   action's `cargo-deny` 0.20.2. Entry 177's pending check is done.
+
+### 179. Advisory bumps, v0.5.1 released
+
+- The weekly Advisories run failed from 2026-11-09 on four findings.
+- RUSTSEC-2026-0459 (bundled SQLite): `rusqlite` 0.40 → 0.41 and
+  `rusqlite_migration` 2.6 → 2.7, commit `f8709f4`. No source changes.
+- RUSTSEC-2026-0486 (`rustix` xattr unsound): lockfile update to 1.1.6,
+  commit `ba90dd4`.
+- Both merged to `main` as `9d19252`, outside the ladder (dependency
+  bumps only).
+- RUSTSEC-2026-0543 and RUSTSEC-2026-0555 (`chrono`, `chrono-tz`
+  unmaintained) have no upgrade. The user chose migration over an
+  ignore entry. `jiff` beat `time` on analysis, because `time` has no
+  tz database and its local offset fails in multithreaded Unix
+  processes. That migration is the `jiff-migration` changeset for 0.6.0.
+- `prep_release.sh` paused on the two `chrono` findings and the user
+  continued past them. The changelog entry was hand-edited before
+  tagging. It drops the stray "Other Changes" line from `4dfd612`.
+- Released `v0.5.1`, release commit `143ccc9`. All Release workflow
+  jobs green, including signing and the crates.io publish.
 
 ## Open questions (still need answers)
 
