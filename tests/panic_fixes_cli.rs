@@ -12,6 +12,7 @@ fn mlm(db: &Path, args: &[&str]) -> Command {
     cmd.args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .env_remove("RUST_LOG");
     cmd
 }
@@ -209,6 +210,8 @@ mod unix {
     fn closed_pipe() -> ChildStdin {
         let mut helper = Command::new(env!("CARGO_BIN_EXE_mlm"))
             .arg("--version")
+            .env("TZ", "UTC")
+            .env_remove("MLM_TZ")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

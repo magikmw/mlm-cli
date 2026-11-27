@@ -20,6 +20,7 @@ fn mlm(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .env_remove("RUST_LOG")
         .output()
         .expect("failed to run mlm binary")
