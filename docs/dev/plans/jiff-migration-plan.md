@@ -20,8 +20,8 @@ midnight falls in a spring-forward gap starts at the gap's end.
 
 Current shape (from the analysis inventory, re-checked by grep):
 
-- 17 `src/` files, 12 of the 13 CLI test files plus `ascii_sweep`-style
-  harnesses, and `examples/seed_test_data.rs` name `chrono`.
+- 17 `src/` files, 10 of the 15 binary-spawning test files, and
+  `examples/seed_test_data.rs` name `chrono`.
   `src/commands.rs`, `src/status.rs`, `src/date.rs`, `src/storage.rs`
   and `src/week_view.rs` hold most of it.
 - Calendar dates, times of day and the "now" instant are `chrono` types
@@ -45,21 +45,27 @@ Target shape:
   place of the generic zone parameter. Stored text formats are untouched.
 - Unit-test zones with DST come from POSIX rule strings, so no test
   reads the host's tz database (spec §4).
-- The zone is resolved once at startup and passed down, including to the
-  two date reads in `src/cli.rs`. The swap does this with `jiff`'s system
-  zone lookup. The zone task later replaces that one call site with the
-  full §3.2 resolution.
-- Zone resolution (§3.2) is a new, self-contained source file with an
-  injectable source of the OS zone, wired in at `src/main.rs` and
-  `src/cli.rs`.
+- The zone comes from one provider and is passed down. Argument parsing
+  takes the provider, not a resolved zone, and calls it only on paths
+  that need the date (a successful parse, or a usage error). Help and
+  version never call it. In Task 1 the provider always succeeds, using
+  `jiff`'s infallible system lookup. Task 2 swaps in the fallible §3.2
+  provider, and no signature changes.
+- Zone resolution (§3.2) is a new, self-contained source file, wired in
+  at `src/main.rs` and `src/cli.rs`. `jiff` reads `TZ` only inside its
+  fallible system lookup, and that parsing is private. So the resolver
+  checks `MLM_TZ` itself, by name lookup. If `TZ` is set, it calls the
+  fallible system lookup and blames any error on `TZ`. If `TZ` is unset,
+  it calls an injected OS-zone source, which is that same lookup in
+  production. Tests inject a failing source for the no-zone error.
 
 ### Why the swap is one task
 
 The `chrono` types sit in public signatures that every module and every
 test file consumes. Without a conversion bridge, no file subset compiles
 against both libraries, and a bridge would be throwaway code across ~28
-files. So the swap lands as one task and one commit that builds, tests
-and lints green. The dispatch for that task may subdivide the editing by
+files. So the swap lands as one task. It may land as several commits, each
+building, testing and linting green. The dispatch for that task may subdivide the editing by
 file group inside its own worktree, which is a task-plan decision.
 Parallelism in this changeset comes after the swap, where file scopes are
 disjoint.
@@ -82,7 +88,7 @@ disjoint.
 - Arithmetic near the date range limits (`-N` relative ids, week walks,
   range ends) is checked. No input panics. An out-of-range `-N` keeps its
   existing error text.
-- No new dependencies beyond `jiff` 1 (default features, `log` off) and
+- No new dependencies beyond `jiff` 1 (default features, `logging` off) and
   the `env_logger` bump to 0.11.12. `deny.toml` is not touched. The
   `rusqlite` time feature stays off.
 - Unit tests needing DST build the zone from a POSIX rule string. No
@@ -130,25 +136,24 @@ from them.
    value passed by reference. There is no generic zone parameter left in
    the library. Library signatures that took a chrono zone, date, time or
    "now" take the `jiff` equivalent.
-2. **Zone provision.** The zone is obtained in exactly one place at
-   startup and handed down. `src/cli.rs`'s two parse-error date reads get
-   the zone from that same place rather than making their own lookup.
-   Task 1's version uses `jiff`'s system zone lookup. Task 2 swaps the
-   source, and no other call site changes.
+2. **Zone provision.** Argument parsing takes a fallible zone provider
+   and calls it only for a successful parse or a usage error, never for
+   help or version. A provider error leaves parsing as an error that
+   `src/main.rs` reports with exit 1. Everything after parsing gets the
+   resolved zone by reference. Task 1 builds this shape with a provider
+   that always succeeds (`jiff`'s infallible system lookup). Task 2
+   replaces only the provider, and no signature changes.
 3. **Test zones.** Unit tests build DST zones from POSIX rule strings.
    Task 1 fixes which rule strings stand in for the Warsaw and New York
    zones the old tests used, so later tasks reuse them.
-4. **Clock injection.** The minute-floored "now" keeps its current role as
-   an argument to dispatch and to command code. Task 1 states the new
-   signature of the floor step so Task 2's resolver tests can drive it.
-5. **Preserved strings.** The gap error keeps its text with the local time
+4. **Preserved strings.** The gap error keeps its text with the local time
    written `YYYY-MM-DD HH:MM:SS`. Stored formats stay `%Y-%m-%dT%H:%M:%SZ`
    for instants and `%Y-%m-%d` for dates.
-6. **Zone error wording** (owned by Task 2, pinned for the coordinator):
+5. **Zone error wording** (owned by Task 2, pinned for the coordinator):
    one `error:` line on stderr, exit 1, naming `MLM_TZ` as the fix, with
    the example `Europe/Warsaw`. When a set value caused it, the line also
    names the variable and value. Only Task 2's tests assert this text.
-7. **Edge behavior.** After Task 1, week `9999-52` ends on 9999-12-31 in
+6. **Edge behavior.** After Task 1, week `9999-52` ends on 9999-12-31 in
    every path, and a skipped midnight starts the day at the gap's end
    (spec §3.3). Later tasks rely on it and do not re-test it.
 
@@ -157,14 +162,13 @@ from them.
 **Spec**: §1, §3.1, §3.3, §3.4, §4 (zone tests, suite as oracle, edge
 tests), §5 (comments).
 
-**Commits**: two, in this order, each passing the full gate.
-- A, `refactor:` subject (e.g. replace chrono with jiff). The swap and
-  the dependency change. The body names the `build:` part (dependency
-  swap, `env_logger` bump). Existing tests stay green.
-- B, `fix:` subject (e.g. end week 9999-52 on 9999-12-31 and start a
-  skipped-midnight day at the gap end). The §3.3 edge code and its pin
-  tests. This is the changelog line for the edges, so the edge
-  handling lands here, not in A.
+**Commits**: `refactor:` subjects (e.g. replace chrono with jiff), as
+many as the implementer needs, each passing the full gate. The §3.3
+edges land with the port, because the port of the week end and the day
+start forces a behavior there anyway. The coordinator writes the edges'
+changelog line by hand at release. A staged order that may compile at
+each step (unverified): make the zone concrete while still on chrono,
+then swap dates, then instants, zone and clock, then pin the edges.
 
 **Files owned exclusively**:
 - `Cargo.toml`, `Cargo.lock`
@@ -182,8 +186,10 @@ tests), §5 (comments).
 
 **Acceptance criteria**:
 - `chrono` and `chrono-tz` appear nowhere in `Cargo.toml`, `Cargo.lock`,
-  `src/`, `tests/` or `examples/`. `jiff` 1 is a dependency with default
-  features and `log` off. The tree holds one `jiff`, via `env_logger`
+  `src/`, `examples/` or the code of `tests/`. Comment-only mentions in
+  `tests/` are Task 3's, which runs after Task 1 and rewrites those
+  comments. `jiff` 1 is a dependency with default
+  features and `logging` off. The tree holds one `jiff`, via `env_logger`
   0.11.12.
 - `cargo deny --locked check advisories licenses` passes with no
   findings.
@@ -212,7 +218,10 @@ tests), §5 (comments).
   near it, and prove the gap-time rejection of §3.1 is unchanged.
 - The edge CLI tests live in a new file (e.g. `tests/edge_cases_cli.rs`)
   whose harness removes `MLM_TZ` and pins `TZ`.
-- The completion report states the seven contracts above.
+- Tests that exercise chrono-specific candidate handling (the
+  `LocalResult` cases in `src/storage.rs`) are replaced by tests of the
+  same gap and fold outcomes on `jiff`. Coverage holds at the baseline.
+- The completion report states the six contracts above.
 
 **Out of scope**:
 - `MLM_TZ`, `TZ` handling beyond what the library does by default, the
@@ -246,7 +255,9 @@ Windows reads `TZ`, zone error including unknown `TZ` and missing
 - A set value that names no known zone, or is not valid UTF-8, exits 1 with
   the pinned error line and writes nothing (no DB read or write).
 - No source yielding a zone gives the same error without a named value.
-  A unit test proves this through an injected OS-zone source.
+  A unit test proves this through an injected failing OS-zone source.
+- A Unix-only test sets `MLM_TZ` to a non-UTF-8 value and gets the zone
+  error.
 - CLI tests (harness pins `TZ` itself and removes `MLM_TZ`):
   - `MLM_TZ` wins over `TZ`.
   - `TZ` set to a fixed-offset POSIX rule wins over the OS zone.
@@ -281,8 +292,12 @@ is not owned here.
 
 **Acceptance criteria**:
 - Every harness that launches the binary removes `MLM_TZ` from the
-  child's environment and pins `TZ`. A test run with a hostile `MLM_TZ` in
-  the parent shell passes unchanged.
+  child's environment and pins `TZ`, including `ascii_sweep` and
+  `e6_db_failure`, which pin no zone today. A test run with a hostile
+  `MLM_TZ` in the parent shell passes unchanged. That check means
+  something only once Task 2 lands, so the merge gate reruns it after
+  both tasks merge.
+- Comments in `tests/` that name `chrono` are rewritten or removed.
 - `tests/status_cli.rs` has no Windows `ignore` attribute and its doc
   comment no longer gives the Windows rationale. It runs on all five CI
   targets.

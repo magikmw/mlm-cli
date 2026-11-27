@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 183
+- **Next entry**: 184
 - **Last release**: `v0.5.1`
 - **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (plan review, phase 6), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Active changeset**: `jiff-migration` (task plans, phase 8), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2571,6 +2571,36 @@ Plan: `plans/jiff-migration-plan.md`, by phase 5, with four tasks.
   Three tasks keep the full ladder, phase 10 included.
 - Release only after Task 2, since between Tasks 1 and 2 the zone comes
   from `jiff`'s default lookup.
+
+### 183. jiff-migration plan review folded
+
+Review: `plans/reports/jiff-migration-plan-review.md`, F1-F12 and U1-U6.
+
+- F1: Task 1's A/B split dropped. Porting the week end and the day start
+  forces the §3.3 behavior there anyway, so B would only rename A's code.
+  Task 1 commits `refactor:` in green steps. The coordinator writes the
+  edges' changelog line by hand at release.
+- F2: argument parsing takes a fallible zone provider and calls it only
+  for a successful parse or a usage error. Task 1 builds that shape with
+  an always-Ok provider, so Task 2 swaps only the provider.
+- F3: `jiff` keeps its `TZ` parsing private. The resolver checks
+  `MLM_TZ` by name. With `TZ` set it calls the fallible system lookup
+  and blames `TZ`. With `TZ` unset it calls an injected OS-zone source.
+- F4: comment-only `chrono` mentions in `tests/` go to Task 3.
+- F5: the `LocalResult` tests are replaced by gap and fold outcome tests.
+- F6, F10: count and feature name fixed. One `jiff` was confirmed from
+  the crates.io API: `env_logger` 0.11.12 needs `jiff` `^1.0.1`.
+- F7: Task 3 pins `TZ` in `ascii_sweep` and `e6_db_failure`. The merge
+  gate reruns the hostile-`MLM_TZ` check after Tasks 2 and 3 both land.
+- F9: Task 2 gets a non-UTF-8 test.
+- F11: the clock-injection contract dropped, since nothing used it.
+- F12: Task 1 stays one dispatch. The plan names a staged commit order
+  it may use.
+- F8 needs no action.
+- Dropped: U1 (`TZ=PST` and missing tzdata are cases of the declared
+  unknown-`TZ` error), U2 and U3 (declared in spec §3.2 and §3.3; README
+  will mention exit 1 beating exit 2), U4 (dropped in entry 180), U5
+  (the coordinator controls release), U6 (tested, no effect).
 
 ## Open questions (still need answers)
 
