@@ -5,7 +5,8 @@
 //! Pure logic only: no DB access, no rendering, and no clock reads — the
 //! current instant is injected.
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
 
 use crate::storage::{Punch, PunchKind};
 
@@ -124,7 +125,7 @@ impl DayStints {
 /// for pairing is derived here, not trusted from the caller.
 /// `now` — the injected current instant. Never read from
 /// the system clock inside this module.
-pub fn classify(punches: &[Punch], now: DateTime<Utc>) -> DayStints {
+pub fn classify(punches: &[Punch], now: Timestamp) -> DayStints {
     debug_assert!(
         punches.iter().all(|q| q.date == punches[0].date),
         "classify() expects all punches to share one date"
@@ -171,7 +172,7 @@ pub fn classify(punches: &[Punch], now: DateTime<Utc>) -> DayStints {
             // Clamped: a future-dated open start is reachable (§3.2 does no
             // chronology check at insert) and a negative elapsed time on a
             // stint line would read as a bug.
-            minutes_so_far: (now - start.at_utc).num_minutes().max(0),
+            minutes_so_far: (now - start.at_utc).as_mins().max(0),
         })
         .collect();
 
@@ -211,7 +212,7 @@ fn close_group(
             Some(start) => completed.push(Stint {
                 start,
                 end: *punch,
-                minutes: (punch.at_utc - start.at_utc).num_minutes(),
+                minutes: (punch.at_utc - start.at_utc).as_mins(),
             }),
             None => unclosed_ends.push(*punch),
         }
@@ -231,7 +232,7 @@ fn close_group(
             Some(start) => completed.push(Stint {
                 start,
                 end: punch,
-                minutes: (punch.at_utc - start.at_utc).num_minutes(),
+                minutes: (punch.at_utc - start.at_utc).as_mins(),
             }),
             None => orphaned_ends.push(OrphanedEnd { punch }),
         }
@@ -243,7 +244,7 @@ fn close_group(
 /// neighbors (SPEC §4.3.1).
 ///
 /// `prev_punches`/`next_punches` must be the literal adjacent calendar
-/// dates' punches — `punches[0].date.pred_opt()`/`.succ_opt()` — never
+/// dates' punches — `punches[0].date.yesterday()`/`.tomorrow()` — never
 /// further out (pass `&[]` when a neighbor has no data; an empty slice
 /// already classifies correctly as "nothing open, nothing orphaned").
 ///
@@ -259,7 +260,7 @@ pub fn classify_at(
     prev_punches: &[Punch],
     punches: &[Punch],
     next_punches: &[Punch],
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> DayStints {
     debug_assert!(
         prev_punches
@@ -281,13 +282,13 @@ pub fn classify_at(
     );
     if let (Some(prev_first), Some(day_first)) = (prev_punches.first(), punches.first()) {
         debug_assert!(
-            Some(prev_first.date) == day_first.date.pred_opt(),
+            Some(prev_first.date) == day_first.date.yesterday().ok(),
             "classify_at() expects prev_punches' date to be punches' date minus one day"
         );
     }
     if let (Some(day_first), Some(next_first)) = (punches.first(), next_punches.first()) {
         debug_assert!(
-            Some(next_first.date) == day_first.date.succ_opt(),
+            Some(next_first.date) == day_first.date.tomorrow().ok(),
             "classify_at() expects next_punches' date to be punches' date plus one day"
         );
     }
@@ -316,7 +317,7 @@ pub fn classify_at(
         day.completed.push(Stint {
             start: open.start,
             end,
-            minutes: (end.at_utc - open.start.at_utc).num_minutes(),
+            minutes: (end.at_utc - open.start.at_utc).as_mins(),
         });
     }
 
@@ -357,19 +358,15 @@ pub(crate) fn splice_candidate(
 /// doesn't stop being true past the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StaleOpenStart {
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub age_days: i64,
 }
 
-pub(crate) fn stale_open_start(
-    day: &DayStints,
-    date: NaiveDate,
-    today: NaiveDate,
-) -> Option<StaleOpenStart> {
+pub(crate) fn stale_open_start(day: &DayStints, date: Date, today: Date) -> Option<StaleOpenStart> {
     let [only_open] = day.open.as_slice() else {
         return None;
     };
-    let age_days = (today - date).num_days();
+    let age_days = i64::from((today - date).get_days());
     if age_days < 2 {
         return None;
     }
@@ -398,36 +395,37 @@ pub(crate) fn is_refused_join(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Datelike, Duration as ChronoDuration, TimeZone};
+    use crate::test_support::ts;
+    use jiff::Span;
+    use jiff::civil;
 
     /// All fixtures live on one date, at a fixed UTC offset of zero, so a
     /// wall-clock `HH:MM` in a test name is also the UTC instant.
     const TEST_DATE: (i32, u32, u32) = (2026, 2, 12);
 
-    fn date() -> NaiveDate {
-        NaiveDate::from_ymd_opt(TEST_DATE.0, TEST_DATE.1, TEST_DATE.2).unwrap()
+    fn date() -> Date {
+        civil::date(TEST_DATE.0 as i16, TEST_DATE.1 as i8, TEST_DATE.2 as i8)
     }
 
     /// `at("09:00")` — the UTC instant for that wall clock on `TEST_DATE`.
-    fn at(hhmm: &str) -> DateTime<Utc> {
+    fn at(hhmm: &str) -> Timestamp {
         at_on(date(), hhmm)
     }
 
-    fn at_on(d: NaiveDate, hhmm: &str) -> DateTime<Utc> {
+    fn at_on(d: Date, hhmm: &str) -> Timestamp {
         let (h, m) = hhmm.split_once(':').expect("HH:MM");
-        Utc.with_ymd_and_hms(
-            d.year(),
-            d.month(),
-            d.day(),
+        ts(
+            i32::from(d.year()),
+            d.month() as u32,
+            d.day() as u32,
             h.parse().unwrap(),
             m.parse().unwrap(),
             0,
         )
-        .unwrap()
     }
 
     /// A punch on an explicit date, for the cross-midnight case.
-    fn p_on(id: i64, d: NaiveDate, hhmm: &str, kind: PunchKind) -> Punch {
+    fn p_on(id: i64, d: Date, hhmm: &str, kind: PunchKind) -> Punch {
         Punch {
             id,
             at_utc: at_on(d, hhmm),
@@ -449,7 +447,7 @@ mod tests {
     use PunchKind::{End, Start};
 
     /// (start instant, end instant, minutes) for each completed stint.
-    fn completed_spans(d: &DayStints) -> Vec<(DateTime<Utc>, DateTime<Utc>, i64)> {
+    fn completed_spans(d: &DayStints) -> Vec<(Timestamp, Timestamp, i64)> {
         d.completed
             .iter()
             .map(|s| (s.start.at_utc, s.end.at_utc, s.minutes))
@@ -877,8 +875,8 @@ mod tests {
 
     #[test]
     fn cross_midnight_halves_are_two_separate_anomalies() {
-        let day1 = NaiveDate::from_ymd_opt(2026, 2, 12).unwrap();
-        let day2 = NaiveDate::from_ymd_opt(2026, 2, 13).unwrap();
+        let day1 = civil::date(2026, 2, 12);
+        let day2 = civil::date(2026, 2, 13);
 
         let d1 = classify(&[p_on(1, day1, "23:30", Start)], at_on(day2, "00:45"));
         let d2 = classify(&[p_on(2, day2, "00:45", End)], at_on(day2, "01:00"));
@@ -925,7 +923,7 @@ mod tests {
     #[test]
     fn splice_next_direction_closes_open_into_completed() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let prev_punches: Vec<Punch> = vec![];
         let punches = vec![p_on(1, day1, "23:30", Start)];
         let next_punches = vec![p_on(2, day2, "00:45", End)];
@@ -944,7 +942,7 @@ mod tests {
     #[test]
     fn splice_prev_direction_clears_orphan_without_adding_stint() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let prev_punches = vec![p_on(1, day1, "23:30", Start)];
         let punches = vec![p_on(2, day2, "00:45", End)];
         let next_punches: Vec<Punch> = vec![];
@@ -962,8 +960,8 @@ mod tests {
     #[test]
     fn splice_both_directions_fire_independently() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
-        let day3 = day2.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
+        let day3 = day2.tomorrow().unwrap();
 
         let prev_punches = vec![p_on(1, day1, "23:00", Start)];
         // day2's first punch (00:45 end) closes day1's dangling open; day2's
@@ -985,7 +983,7 @@ mod tests {
     #[test]
     fn splice_prev_two_opens_stays_unspliced() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let prev_punches = vec![p_on(1, day1, "09:00", Start), p_on(2, day1, "11:00", Start)];
         let punches = vec![p_on(3, day2, "00:45", End)];
         let next_punches: Vec<Punch> = vec![];
@@ -1003,7 +1001,7 @@ mod tests {
     #[test]
     fn splice_day_two_orphans_stays_unspliced() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let prev_punches = vec![p_on(1, day1, "23:00", Start)];
         let punches = vec![p_on(2, day2, "00:45", End), p_on(3, day2, "01:00", End)];
         let next_punches: Vec<Punch> = vec![];
@@ -1019,7 +1017,7 @@ mod tests {
     #[test]
     fn splice_orphan_not_first_punch_of_day_stays_unspliced() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let prev_punches = vec![p_on(1, day1, "23:00", Start)];
         let punches = vec![
             p_on(2, day2, "09:00", Start),
@@ -1044,7 +1042,7 @@ mod tests {
     #[test]
     fn splice_genuine_gap_two_dates_out_no_splice() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let prev_punches = vec![p_on(1, day1, "23:00", Start)];
         let punches: Vec<Punch> = vec![]; // day2: no punches at all
         let next_punches: Vec<Punch> = vec![];
@@ -1121,7 +1119,7 @@ mod tests {
     #[test]
     fn tied_end_start_at_next_boundary_never_reaches_orphan_check() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let punches = vec![p_on(1, day1, "22:00", Start)];
         // next's first instant is a tied End+Start group: per SPEC §4.3 step 2 it
         // zero-pairs internally (nothing open before it on day2's own
@@ -1143,7 +1141,7 @@ mod tests {
     #[test]
     fn tied_group_two_ends_at_next_boundary_multi_orphan_stays_unspliced() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let punches = vec![p_on(1, day1, "22:00", Start)];
         // next's first instant is a tied group of 2 Ends (no Start in the
         // group): both fail to close (nothing open before) and both remain
@@ -1170,7 +1168,7 @@ mod tests {
     #[test]
     fn single_end_at_next_first_instant_is_splice_eligible() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let punches = vec![p_on(1, day1, "22:00", Start)];
         // A lone End in its own group at next's first instant, nothing open
         // before it on day2's own timeline: an ordinary orphan at index 0 —
@@ -1214,14 +1212,14 @@ mod tests {
     fn stale_open_start_not_stale_at_age_zero_or_one() {
         let d = classify(&[p(1, "09:00", Start)], at("10:00"));
         assert!(stale_open_start(&d, date(), date()).is_none()); // age 0
-        assert!(stale_open_start(&d, date(), date().succ_opt().unwrap()).is_none()); // age 1
+        assert!(stale_open_start(&d, date(), date().tomorrow().unwrap()).is_none()); // age 1
     }
 
     #[test]
     fn stale_open_start_fires_from_age_two_through_arbitrarily_old() {
         let d = classify(&[p(1, "09:00", Start)], at("10:00"));
         for age in [2, 14, 15, 100] {
-            let today = date() + ChronoDuration::days(age);
+            let today = date() + Span::new().days(age);
             let s = stale_open_start(&d, date(), today).expect("stale at age {age}");
             assert_eq!(s.age_days, age);
             assert_eq!(s.at, at("09:00"));
@@ -1231,14 +1229,14 @@ mod tests {
     #[test]
     fn stale_open_start_none_for_two_or_more_opens_even_when_old() {
         let d = classify(&[p(1, "09:00", Start), p(2, "11:00", Start)], at("12:00"));
-        let today = date() + ChronoDuration::days(5);
+        let today = date() + Span::new().days(5);
         assert!(stale_open_start(&d, date(), today).is_none());
     }
 
     #[test]
     fn refused_join_fires_for_two_opens_on_earlier_date() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let earlier = classify(
             &[p_on(1, day1, "09:00", Start), p_on(2, day1, "11:00", Start)],
             at_on(day2, "01:00"),
@@ -1251,7 +1249,7 @@ mod tests {
     #[test]
     fn refused_join_fires_when_orphan_not_first_on_later_date() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let earlier = classify(&[p_on(1, day1, "23:00", Start)], at_on(day2, "14:00"));
         let later_punches = vec![
             p_on(2, day2, "09:00", Start),
@@ -1265,7 +1263,7 @@ mod tests {
     #[test]
     fn refused_join_fires_for_two_orphans_on_later_date() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let earlier = classify(&[p_on(1, day1, "23:00", Start)], at_on(day2, "02:00"));
         let later_punches = vec![p_on(2, day2, "00:45", End), p_on(3, day2, "01:00", End)];
         let later = classify(&later_punches, at_on(day2, "02:00"));
@@ -1278,7 +1276,7 @@ mod tests {
         // age gate itself -- a refused join fires at every age,
         // including yesterday-today.
         let yesterday = date();
-        let today = yesterday.succ_opt().unwrap();
+        let today = yesterday.tomorrow().unwrap();
         let earlier = classify(
             &[
                 p_on(1, yesterday, "23:00", Start),
@@ -1294,7 +1292,7 @@ mod tests {
     #[test]
     fn clean_splice_shape_is_not_a_refused_join() {
         let day1 = date();
-        let day2 = day1.succ_opt().unwrap();
+        let day2 = day1.tomorrow().unwrap();
         let earlier = classify(&[p_on(1, day1, "23:30", Start)], at_on(day2, "01:00"));
         let later_punches = vec![p_on(2, day2, "00:45", End)];
         let later = classify(&later_punches, at_on(day2, "01:00"));
@@ -1307,7 +1305,7 @@ mod tests {
         // Design: without the explicit emptiness checks this would
         // wrongly read true, since splice_candidate(0, ..) is false too.
         let earlier = classify(&[], at("10:00"));
-        let day2 = date().succ_opt().unwrap();
+        let day2 = date().tomorrow().unwrap();
         let later_punches: Vec<Punch> = vec![];
         let later = classify(&later_punches, at_on(day2, "10:00"));
         assert!(!is_refused_join(&earlier, &later, &later_punches));

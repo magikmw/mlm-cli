@@ -7,7 +7,8 @@
 //! §3.6 (`WEEK_ID` argument forms), §3.8 (`MONTH` argument forms), §6.1
 //! (hard errors).
 
-use chrono::{Datelike, Days, NaiveDate, Weekday};
+use jiff::Span;
+use jiff::civil::{Date, ISOWeekDate, Weekday};
 
 // ---------------------------------------------------------------------------
 // Errors (SPEC §6.1)
@@ -135,15 +136,16 @@ fn has_ymd_shape(s: &str) -> bool {
 }
 
 /// Parse a `DATE` argument (§3.5): strictly zero-padded `YYYY-MM-DD`.
-pub fn parse_date(s: &str) -> Result<NaiveDate, DateWeekError> {
+pub fn parse_date(s: &str) -> Result<Date, DateWeekError> {
     let err = |cause| DateWeekError::new(ArgKind::Date, s, cause);
     if !has_ymd_shape(s) {
         return Err(err(Cause::Shape));
     }
-    let year: i32 = s[0..4].parse().map_err(|_| err(Cause::Shape))?;
-    let month: u32 = s[5..7].parse().map_err(|_| err(Cause::Shape))?;
-    let day: u32 = s[8..10].parse().map_err(|_| err(Cause::Shape))?;
-    NaiveDate::from_ymd_opt(year, month, day).ok_or_else(|| err(Cause::NoSuchCalendarDate))
+    // Four, two and two digits, so the widths always fit.
+    let year: i16 = s[0..4].parse().map_err(|_| err(Cause::Shape))?;
+    let month: i8 = s[5..7].parse().map_err(|_| err(Cause::Shape))?;
+    let day: i8 = s[8..10].parse().map_err(|_| err(Cause::Shape))?;
+    Date::new(year, month, day).map_err(|_| err(Cause::NoSuchCalendarDate))
 }
 
 /// Core `DATE` resolver (SPEC §3.4a, §3.5): accepts the
@@ -152,7 +154,7 @@ pub fn parse_date(s: &str) -> Result<NaiveDate, DateWeekError> {
 /// meaning N days before `today`. No future-date opinion — every command
 /// that takes a `DATE` (`status`, `start`, `stop`, `note`) goes through
 /// `resolve_future_checked_date` instead, which adds that check.
-pub fn resolve_date(s: &str, today: NaiveDate) -> Result<NaiveDate, DateWeekError> {
+pub fn resolve_date(s: &str, today: Date) -> Result<Date, DateWeekError> {
     let err = |cause| DateWeekError::new(ArgKind::Date, s, cause);
     if let Some(digits) = s.strip_prefix('-')
         && !digits.is_empty()
@@ -161,15 +163,17 @@ pub fn resolve_date(s: &str, today: NaiveDate) -> Result<NaiveDate, DateWeekErro
         let n: u64 = match digits.parse() {
             Ok(n) => n,
             // The digit run itself doesn't fit in a u64 -- as
-            // unrepresentable as any other offset chrono can't
-            // handle, so the same Cause applies.
+            // unrepresentable as any other offset a date can't
+            // hold, so the same Cause applies.
             Err(_) => return Err(err(Cause::OutOfRange)),
         };
         if n == 0 {
             return Err(err(Cause::Shape));
         }
-        let resolved = today
-            .checked_sub_days(Days::new(n))
+        let resolved = i64::try_from(n)
+            .ok()
+            .and_then(|n| Span::new().try_days(n).ok())
+            .and_then(|span| today.checked_sub(span).ok())
             .ok_or_else(|| err(Cause::OutOfRange))?;
         // `parse_date` only ever accepts a 4-digit year (`1000..=9999`
         // via `has_ymd_shape`'s exactly-10-bytes check), so the two
@@ -177,7 +181,7 @@ pub fn resolve_date(s: &str, today: NaiveDate) -> Result<NaiveDate, DateWeekErro
         // that resolves outside it would write a value `parse_date`
         // (and therefore the storage read-back path) can never parse
         // again.
-        if !(MIN_YEAR..=MAX_YEAR).contains(&resolved.year()) {
+        if !(MIN_YEAR..=MAX_YEAR).contains(&i32::from(resolved.year())) {
             return Err(err(Cause::OutOfRange));
         }
         return Ok(resolved);
@@ -188,7 +192,7 @@ pub fn resolve_date(s: &str, today: NaiveDate) -> Result<NaiveDate, DateWeekErro
 /// Thin wrapper around [`resolve_date`] adding the future-date rejection
 /// every date-taking command needs: `start`, `stop`, `note` (SPEC §3.4a)
 /// and `status`, which rejects a future date the same way.
-pub fn resolve_future_checked_date(s: &str, today: NaiveDate) -> Result<NaiveDate, DateWeekError> {
+pub fn resolve_future_checked_date(s: &str, today: Date) -> Result<Date, DateWeekError> {
     let date = resolve_date(s, today)?;
     if date > today {
         return Err(DateWeekError::new(ArgKind::Date, s, Cause::Future));
@@ -197,38 +201,38 @@ pub fn resolve_future_checked_date(s: &str, today: NaiveDate) -> Result<NaiveDat
 }
 
 /// Canonical storage/display form: `YYYY-MM-DD`.
-pub fn format_date(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
+pub fn format_date(d: Date) -> String {
+    d.strftime("%Y-%m-%d").to_string()
 }
 
 /// §7.1's status header form: `Thu 2026-02-12`.
-pub fn format_date_with_weekday(d: NaiveDate) -> String {
+pub fn format_date_with_weekday(d: Date) -> String {
     format!("{} {}", weekday_abbrev(d.weekday()), format_date(d))
 }
 
 /// `Thursday` — §7.1/§7.2's "by end of <weekday>" headline word.
-pub fn format_weekday_full(d: NaiveDate) -> String {
+pub fn format_weekday_full(d: Date) -> String {
     match d.weekday() {
-        Weekday::Mon => "Monday",
-        Weekday::Tue => "Tuesday",
-        Weekday::Wed => "Wednesday",
-        Weekday::Thu => "Thursday",
-        Weekday::Fri => "Friday",
-        Weekday::Sat => "Saturday",
-        Weekday::Sun => "Sunday",
+        Weekday::Monday => "Monday",
+        Weekday::Tuesday => "Tuesday",
+        Weekday::Wednesday => "Wednesday",
+        Weekday::Thursday => "Thursday",
+        Weekday::Friday => "Friday",
+        Weekday::Saturday => "Saturday",
+        Weekday::Sunday => "Sunday",
     }
     .to_string()
 }
 
 fn weekday_abbrev(w: Weekday) -> &'static str {
     match w {
-        Weekday::Mon => "Mon",
-        Weekday::Tue => "Tue",
-        Weekday::Wed => "Wed",
-        Weekday::Thu => "Thu",
-        Weekday::Fri => "Fri",
-        Weekday::Sat => "Sat",
-        Weekday::Sun => "Sun",
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+        Weekday::Sunday => "Sun",
     }
 }
 
@@ -237,17 +241,21 @@ fn weekday_abbrev(w: Weekday) -> &'static str {
 // ---------------------------------------------------------------------------
 
 const MIN_YEAR: i32 = 1000;
+
+/// Last year a `DATE` may name.
 const MAX_YEAR: i32 = 9999;
+
+/// Last year a `WEEK_ID` or `MONTH` may name.
+const MAX_PERIOD_YEAR: i32 = MAX_YEAR;
 
 /// Number of ISO weeks in an ISO year: always 52 or 53 (§6.1).
 ///
 /// Derived from the ISO invariant that December 28 always falls in the
 /// last ISO week of its own year.
 pub fn iso_weeks_in_year(iso_year: i32) -> u32 {
-    NaiveDate::from_ymd_opt(iso_year, 12, 28)
-        .expect("December 28 exists in every year")
-        .iso_week()
-        .week()
+    let december_28 =
+        Date::new(iso_year as i16, 12, 28).expect("December 28 exists in every year in range");
+    december_28.iso_week_date().week() as u32
 }
 
 /// An ISO-8601 week: (ISO year, week number). Always Monday-start (§1.3).
@@ -264,7 +272,7 @@ impl WeekId {
     /// Validated constructor. `input` only populates `DateWeekError::input`.
     pub fn new(iso_year: i32, week: u32, input: &str) -> Result<Self, DateWeekError> {
         let err = |cause| DateWeekError::new(ArgKind::WeekId, input, cause);
-        if week == 0 || !(MIN_YEAR..=MAX_YEAR).contains(&iso_year) {
+        if week == 0 || !(MIN_YEAR..=MAX_PERIOD_YEAR).contains(&iso_year) {
             return Err(err(Cause::OutOfRange));
         }
         let weeks_in_year = iso_weeks_in_year(iso_year);
@@ -281,16 +289,16 @@ impl WeekId {
     }
 
     /// Infallible: every real date belongs to exactly one ISO week.
-    pub fn from_date(date: NaiveDate) -> Self {
-        let iso = date.iso_week();
+    pub fn from_date(date: Date) -> Self {
+        let iso = date.iso_week_date();
         Self {
-            iso_year: iso.year(),
+            iso_year: i32::from(iso.year()),
             week: iso.week() as u8,
         }
     }
 
     /// The ISO week containing `today`.
-    pub fn current(today: NaiveDate) -> Self {
+    pub fn current(today: Date) -> Self {
         Self::from_date(today)
     }
 
@@ -328,29 +336,36 @@ impl WeekId {
     }
 
     /// Monday of this week.
-    pub fn start(self) -> NaiveDate {
-        NaiveDate::from_isoywd_opt(self.iso_year, self.week(), Weekday::Mon)
+    pub fn start(self) -> Date {
+        ISOWeekDate::new(self.iso_year as i16, self.week as i8, Weekday::Monday)
             .expect("WeekId's invariant guarantees the ISO week exists")
+            .date()
     }
 
     /// Sunday of this week.
-    pub fn end(self) -> NaiveDate {
-        self.start() + Days::new(6)
+    pub fn end(self) -> Date {
+        self.start()
+            .checked_add(Span::new().days(6))
+            .expect("a week below the year cap ends inside jiff's date range")
     }
 
     /// `(Monday, Sunday)` — §7.2's header span.
-    pub fn span(self) -> (NaiveDate, NaiveDate) {
+    pub fn span(self) -> (Date, Date) {
         (self.start(), self.end())
     }
 
     /// All seven dates, Monday first (§7.2 mandates exactly 7 rows).
-    pub fn dates(self) -> [NaiveDate; 7] {
+    pub fn dates(self) -> [Date; 7] {
         let start = self.start();
-        std::array::from_fn(|i| start + Days::new(i as u64))
+        std::array::from_fn(|i| {
+            start
+                .checked_add(Span::new().days(i as i64))
+                .expect("a week below the year cap lies inside jiff's date range")
+        })
     }
 
     /// Does this week contain `date`?
-    pub fn contains(self, date: NaiveDate) -> bool {
+    pub fn contains(self, date: Date) -> bool {
         Self::from_date(date) == self
     }
 
@@ -363,7 +378,10 @@ impl WeekId {
             }
         } else {
             let iso_year = self.iso_year + 1;
-            assert!(iso_year <= MAX_YEAR, "WeekId year overflow past {MAX_YEAR}");
+            assert!(
+                iso_year <= MAX_PERIOD_YEAR,
+                "WeekId year overflow past {MAX_PERIOD_YEAR}"
+            );
             Self { iso_year, week: 1 }
         }
     }
@@ -399,7 +417,7 @@ impl std::fmt::Display for WeekId {
 /// Parse a `WEEK_ID` argument (§3.6): full `YYYY-WW`, a bare `WW` whose
 /// year defaults to `today`'s **ISO** year, or `-N` for N ISO weeks
 /// before `today`'s. Unpadded weeks are normalized.
-pub fn parse_week_id(s: &str, today: NaiveDate) -> Result<WeekId, DateWeekError> {
+pub fn parse_week_id(s: &str, today: Date) -> Result<WeekId, DateWeekError> {
     if let Some(digits) = signed_digits(s, '-') {
         return resolve_week_offset(digits, s, today);
     }
@@ -411,7 +429,7 @@ pub fn parse_week_id(s: &str, today: NaiveDate) -> Result<WeekId, DateWeekError>
             }
             (y.parse::<i32>().map_err(|_| shape_err())?, w)
         }
-        None => (today.iso_week().year(), s),
+        None => (i32::from(today.iso_week_date().year()), s),
     };
     if week_str.is_empty() || week_str.len() > 2 || !week_str.bytes().all(|c| c.is_ascii_digit()) {
         return Err(shape_err());
@@ -437,32 +455,25 @@ pub struct Month {
 impl Month {
     /// Validated constructor. `input` only populates `DateWeekError::input`.
     pub fn new(year: i32, month: u32, input: &str) -> Result<Self, DateWeekError> {
-        if !(1..=12).contains(&month) || !(0..=MAX_YEAR).contains(&year) {
+        if !(1..=12).contains(&month) || !(0..=MAX_PERIOD_YEAR).contains(&year) {
             return Err(DateWeekError::new(ArgKind::Month, input, Cause::OutOfRange));
         }
         Ok(Self { year, month })
     }
 
     /// The 1st of the month.
-    pub fn first_day(self) -> NaiveDate {
-        NaiveDate::from_ymd_opt(self.year, self.month, 1)
+    pub fn first_day(self) -> Date {
+        Date::new(self.year as i16, self.month as i8, 1)
             .expect("Month's invariant guarantees the 1st exists")
     }
 
-    /// The month's last calendar day: the day before the next month's 1st.
-    pub fn last_day(self) -> NaiveDate {
-        let (year, month) = if self.month == 12 {
-            (self.year + 1, 1)
-        } else {
-            (self.year, self.month + 1)
-        };
-        NaiveDate::from_ymd_opt(year, month, 1)
-            .and_then(|d| d.pred_opt())
-            .expect("the next month's 1st exists for every year up to 9999")
+    /// The month's last calendar day.
+    pub fn last_day(self) -> Date {
+        self.first_day().last_of_month()
     }
 
     /// `(first day, last day)`, inclusive.
-    pub fn span(self) -> (NaiveDate, NaiveDate) {
+    pub fn span(self) -> (Date, Date) {
         (self.first_day(), self.last_day())
     }
 }
@@ -470,7 +481,7 @@ impl Month {
 /// Parse a `MONTH` argument (§3.8): `YYYY-MM`, `YYYY-M`, a bare `M`/`MM`
 /// whose year defaults to `today`'s **calendar** year, or `-N` for N
 /// months before `today`'s.
-pub fn parse_month(s: &str, today: NaiveDate) -> Result<Month, DateWeekError> {
+pub fn parse_month(s: &str, today: Date) -> Result<Month, DateWeekError> {
     if let Some(digits) = signed_digits(s, '-') {
         return resolve_month_offset(digits, s, today);
     }
@@ -481,7 +492,7 @@ pub fn parse_month(s: &str, today: NaiveDate) -> Result<Month, DateWeekError> {
 
 /// `(year, month number)` if `s` has a MONTH shape; the number is not
 /// range-checked yet.
-fn month_parts(s: &str, today: NaiveDate) -> Option<(i32, u32)> {
+fn month_parts(s: &str, today: Date) -> Option<(i32, u32)> {
     let all_digits = |t: &str| t.bytes().all(|c| c.is_ascii_digit());
     let (year, month_str) = match s.split_once('-') {
         Some((y, m)) => {
@@ -490,7 +501,7 @@ fn month_parts(s: &str, today: NaiveDate) -> Option<(i32, u32)> {
             }
             (y.parse().ok()?, m)
         }
-        None => (today.year(), s),
+        None => (i32::from(today.year()), s),
     };
     if month_str.is_empty() || month_str.len() > 2 || !all_digits(month_str) {
         return None;
@@ -524,16 +535,19 @@ fn offset_count(digits: &str, s: &str, arg: ArgKind) -> Result<u64, DateWeekErro
 /// The ISO week N weeks before the one containing `today`. Stepping 7N
 /// days back from `today` lands in that week on today's weekday, so no
 /// week-by-week walk is needed.
-fn resolve_week_offset(digits: &str, s: &str, today: NaiveDate) -> Result<WeekId, DateWeekError> {
+fn resolve_week_offset(digits: &str, s: &str, today: Date) -> Result<WeekId, DateWeekError> {
     let out_of_range = || DateWeekError::new(ArgKind::WeekId, s, Cause::OffsetOutOfRange);
     let n = offset_count(digits, s, ArgKind::WeekId)?;
     let resolved = n
         .checked_mul(7)
-        .and_then(|days| today.checked_sub_days(Days::new(days)))
+        .and_then(|days| i64::try_from(days).ok())
+        .and_then(|days| Span::new().try_days(days).ok())
+        .and_then(|span| today.checked_sub(span).ok())
         .ok_or_else(out_of_range)?;
 
     // ISO year 1000 starts on 0999-12-30, so the floor reads the ISO year.
-    if resolved.iso_week().year() < MIN_YEAR {
+    // The ceiling matters only on a clock in year 9999.
+    if !(MIN_YEAR..=MAX_PERIOD_YEAR).contains(&i32::from(resolved.iso_week_date().year())) {
         return Err(out_of_range());
     }
     Ok(WeekId::from_date(resolved))
@@ -541,9 +555,9 @@ fn resolve_week_offset(digits: &str, s: &str, today: NaiveDate) -> Result<WeekId
 
 /// The calendar month N months before `today`'s, counted from 0000-01,
 /// the earliest month `Month` holds.
-fn resolve_month_offset(digits: &str, s: &str, today: NaiveDate) -> Result<Month, DateWeekError> {
+fn resolve_month_offset(digits: &str, s: &str, today: Date) -> Result<Month, DateWeekError> {
     let n = offset_count(digits, s, ArgKind::Month)?;
-    let current = i64::from(today.year()) * 12 + i64::from(today.month0());
+    let current = i64::from(today.year()) * 12 + i64::from(today.month()) - 1;
     let target = u64::try_from(current)
         .ok()
         .and_then(|m| m.checked_sub(n))
@@ -591,10 +605,11 @@ pub fn week_range(from: WeekId, to: WeekId) -> WeekRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::civil;
 
     /// A known date; panics on a typo in the test itself.
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
     /// A known-valid week; panics on a typo in the test itself.
@@ -603,7 +618,7 @@ mod tests {
     }
 
     /// §7.1's worked example: a Thursday in ISO week 2026-07.
-    const TODAY: fn() -> NaiveDate = || NaiveDate::from_ymd_opt(2026, 2, 12).unwrap();
+    const TODAY: fn() -> Date = || civil::date(2026, 2, 12);
 
     fn date_err(input: &str, cause: Cause) -> DateWeekError {
         DateWeekError::new(ArgKind::Date, input, cause)
@@ -654,7 +669,7 @@ mod tests {
             "2026-02-121",       // T17
             " 2026-02-12",       // T18
             "2026-02-12 ",       // T18
-            "+2026-02-12",       // T19 (guards chrono's %Y leniency)
+            "+2026-02-12",       // T19
             "2026_02_12",        // T20
             "2026-02-1\u{ff12}", // T21 (non-ASCII digit)
         ] {
@@ -680,7 +695,7 @@ mod tests {
         let mut date = d(2019, 1, 1);
         while date <= d(2032, 12, 31) {
             assert_eq!(parse_date(&format_date(date)).unwrap(), date);
-            date = date + Days::new(11);
+            date += Span::new().days(11);
         }
     }
 
@@ -703,7 +718,7 @@ mod tests {
         // T29
         let expected = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
         for (i, want) in expected.iter().enumerate() {
-            let date = d(2026, 2, 9) + Days::new(i as u64);
+            let date = d(2026, 2, 9) + Span::new().days(i as i64);
             let rendered = format_date_with_weekday(date);
             assert!(rendered.is_ascii(), "{rendered} must be ASCII");
             assert_eq!(&rendered[..3], *want);
@@ -734,11 +749,11 @@ mod tests {
     fn thursdays_in_calendar_year(y: i32) -> u32 {
         let mut date = d(y, 1, 1);
         let mut count = 0;
-        while date.year() == y {
-            if date.weekday() == Weekday::Thu {
+        while i32::from(date.year()) == y {
+            if date.weekday() == Weekday::Thursday {
                 count += 1;
             }
-            date = date + Days::new(1);
+            date += Span::new().days(1);
         }
         count
     }
@@ -752,9 +767,9 @@ mod tests {
             assert_eq!(got, thursdays_in_calendar_year(y), "year {y}");
 
             let dec31 = d(y, 12, 31);
-            let leap = NaiveDate::from_ymd_opt(y, 2, 29).is_some();
-            let rule_53 =
-                dec31.weekday() == Weekday::Thu || (leap && dec31.weekday() == Weekday::Fri);
+            let leap = Date::new(y as i16, 2, 29).is_ok();
+            let rule_53 = dec31.weekday() == Weekday::Thursday
+                || (leap && dec31.weekday() == Weekday::Friday);
             assert_eq!(got == 53, rule_53, "year {y}");
         }
     }
@@ -911,7 +926,7 @@ mod tests {
             let week = WeekId::from_date(date);
             assert!(week.contains(date), "{date}");
             assert!(week.start() <= date && date <= week.end(), "{date}");
-            date = date + Days::new(1);
+            date += Span::new().days(1);
         }
     }
 
@@ -946,7 +961,7 @@ mod tests {
     fn dates_lists_seven_consecutive_days_monday_first() {
         // T90
         let got = wk(2026, 7).dates();
-        let want: [NaiveDate; 7] = std::array::from_fn(|i| d(2026, 2, 9) + Days::new(i as u64));
+        let want: [Date; 7] = std::array::from_fn(|i| d(2026, 2, 9) + Span::new().days(i as i64));
         assert_eq!(got, want);
         // T91: crosses the year boundary mid-array.
         assert_eq!(wk(2026, 1).dates()[0], d(2025, 12, 29));
@@ -958,13 +973,13 @@ mod tests {
         // T92, T93
         for week in week_range(wk(2019, 1), wk(2032, 52)) {
             let dates = week.dates();
-            assert_eq!(dates[0].weekday(), Weekday::Mon);
-            assert_eq!(dates[6].weekday(), Weekday::Sun);
+            assert_eq!(dates[0].weekday(), Weekday::Monday);
+            assert_eq!(dates[6].weekday(), Weekday::Sunday);
             assert_eq!(dates[0], week.start());
             assert_eq!(dates[6], week.end());
-            assert_eq!(week.end(), week.start() + Days::new(6));
+            assert_eq!(week.end(), week.start() + Span::new().days(6));
             for (i, date) in dates.iter().enumerate() {
-                assert_eq!(*date, dates[0] + Days::new(i as u64));
+                assert_eq!(*date, dates[0] + Span::new().days(i as i64));
                 assert_eq!(WeekId::from_date(*date), week);
             }
         }
@@ -1054,7 +1069,7 @@ mod tests {
         for week in week_range(wk(2019, 1), wk(2032, 52)) {
             assert_eq!(week.next().prev(), week);
             assert_eq!(week.prev().next(), week);
-            assert_eq!(week.next().start(), week.start() + Days::new(7));
+            assert_eq!(week.next().start(), week.start() + Span::new().days(7));
         }
     }
 
@@ -1093,7 +1108,7 @@ mod tests {
         for pair in weeks.windows(2) {
             assert!(pair[0] < pair[1]);
             assert_eq!(pair[0].next(), pair[1]);
-            assert_eq!(pair[1].start(), pair[0].start() + Days::new(7));
+            assert_eq!(pair[1].start(), pair[0].start() + Span::new().days(7));
         }
     }
 
@@ -1380,10 +1395,10 @@ mod tests {
         let today = d(2026, 2, 12);
         for input in [
             "-999999999999999999999999", // 24 digits: overflows the u64 parse itself
-            "-99999999999999",           // 14 digits: parses as u64, overflows checked_sub_days
+            "-99999999999999",           // 14 digits: parses as u64, overflows the date range
             "-18446744073709551615",     // u64::MAX exactly: parses as u64 (the largest
                                          // value that can), still overflows
-                                         // checked_sub_days -- exercises the boundary
+                                         // the date range -- exercises the boundary
                                          // right at the parse/arithmetic seam rather
                                          // than deep in unrepresentable territory.
         ] {
@@ -1402,8 +1417,8 @@ mod tests {
 
     #[test]
     fn resolve_date_rejects_a_resolved_year_below_the_app_domain_floor() {
-        // today - 374782 days = 0999-12-31: representable by chrono's
-        // checked_sub_days (nowhere near overflow) but its year (999)
+        // today - 374782 days = 0999-12-31: representable as a jiff date
+        // (nowhere near overflow) but its year (999)
         // falls outside the app's 1000..=9999 domain, the same domain
         // parse_date's 4-digit year already enforces. Without the
         // fix this resolves "successfully" to a date parse_date can
@@ -1414,10 +1429,10 @@ mod tests {
             resolve_date("-374782", today).unwrap_err(),
             date_err("-374782", Cause::OutOfRange)
         );
-        // And confirm the underlying chrono arithmetic really does land
+        // And confirm the underlying date arithmetic really does land
         // on 0999-12-31, not something else -- pins the N used above.
-        let raw = today.checked_sub_days(Days::new(374782)).unwrap();
-        assert_eq!(raw, NaiveDate::from_ymd_opt(999, 12, 31).unwrap());
+        let raw = today.checked_sub(Span::new().days(374782)).unwrap();
+        assert_eq!(raw, civil::date(999, 12, 31));
     }
 
     #[test]
@@ -1428,7 +1443,7 @@ mod tests {
         let today = d(2026, 2, 12);
         assert_eq!(
             resolve_date("-374781", today).unwrap(),
-            NaiveDate::from_ymd_opt(1000, 1, 1).unwrap()
+            civil::date(1000, 1, 1)
         );
     }
 
@@ -1514,13 +1529,13 @@ mod tests {
 
         // From a Monday, the floor resolves into calendar year 999.
         let monday = d(2026, 2, 9);
-        assert_eq!(monday - Days::new(53540 * 7), d(999, 12, 30));
+        assert_eq!(monday - Span::new().days(53540 * 7), d(999, 12, 30));
         assert_eq!(parse_week_id("-53540", monday), Ok(wk(1000, 1)));
     }
 
     #[test]
     fn relative_week_never_builds_a_week_below_1000() {
-        let check = |input: &str, today: NaiveDate| match parse_week_id(input, today) {
+        let check = |input: &str, today: Date| match parse_week_id(input, today) {
             Ok(w) => assert!(w.iso_year() >= MIN_YEAR, "{input} from {today}: {w}"),
             Err(e) => assert_eq!(e.cause, Cause::OffsetOutOfRange, "{input} from {today}"),
         };
@@ -1546,7 +1561,7 @@ mod tests {
         for input in [
             "-9999999999999999999999999", // fails the u64 parse
             "-18446744073709551615",      // u64::MAX
-            "-99999999999999",            // past chrono's date range
+            "-99999999999999",            // past the date range
         ] {
             assert_eq!(
                 parse_week_id(input, TODAY()),

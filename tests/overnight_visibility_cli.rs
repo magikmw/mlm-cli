@@ -7,12 +7,14 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-use chrono::{Datelike, Duration, NaiveDate, Utc, Weekday};
+use jiff::civil::{Date, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 use mlm::date::{WeekId, format_date, format_date_with_weekday};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
-fn week_footer(date: NaiveDate) -> String {
+fn week_footer(date: Date) -> String {
     format!(
         "[i] open stint on {}: mlm status shows how to stop it",
         format_date_with_weekday(date)
@@ -34,12 +36,12 @@ fn stdout(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-fn today() -> NaiveDate {
-    Utc::now().date_naive()
+fn today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
 }
 
-fn yesterday() -> NaiveDate {
-    today() - Duration::days(1)
+fn yesterday() -> Date {
+    today() - Span::new().days(1)
 }
 
 fn boot() -> (TempDir, std::path::PathBuf) {
@@ -50,7 +52,7 @@ fn boot() -> (TempDir, std::path::PathBuf) {
     (dir, db)
 }
 
-fn seed(db: &Path, date: NaiveDate, hhmm: &str, kind: &str) {
+fn seed(db: &Path, date: Date, hhmm: &str, kind: &str) {
     let conn = Connection::open(db).expect("open db");
     conn.execute(
         "INSERT INTO punches (at_utc, \"date\", kind) VALUES (?1, ?2, ?3)",
@@ -107,7 +109,7 @@ fn status_fixtures() -> Vec<(&'static str, Seeder, bool)> {
         ),
         (
             "start two days ago",
-            Box::new(|db| seed(db, today() - Duration::days(2), "09:00", "start")),
+            Box::new(|db| seed(db, today() - Span::new().days(2), "09:00", "start")),
             false,
         ),
     ]
@@ -165,7 +167,7 @@ fn week_without_id_follows_the_weekday() {
     seed(&db, yesterday(), "18:02", "start");
 
     let text = stdout(&mlm_utc(&db, &["week"]));
-    if today().weekday() == Weekday::Mon {
+    if today().weekday() == Weekday::Monday {
         let monday = format!(
             "[i] open stint on {} (last week): mlm status shows how to stop it",
             format_date_with_weekday(yesterday())

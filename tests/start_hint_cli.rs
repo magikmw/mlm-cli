@@ -7,7 +7,9 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-use chrono::{Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 use mlm::date::{WeekId, format_date, format_date_with_weekday};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -29,12 +31,12 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-fn today() -> NaiveDate {
-    Utc::now().date_naive()
+fn today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
 }
 
-fn yesterday() -> NaiveDate {
-    today() - Duration::days(1)
+fn yesterday() -> Date {
+    today() - Span::new().days(1)
 }
 
 /// Creates the schema by running one read-only command.
@@ -46,7 +48,7 @@ fn boot() -> (TempDir, std::path::PathBuf) {
     (dir, db)
 }
 
-fn seed(db: &Path, date: NaiveDate, hhmm: &str, kind: &str) {
+fn seed(db: &Path, date: Date, hhmm: &str, kind: &str) {
     let conn = Connection::open(db).expect("open db");
     conn.execute(
         "INSERT INTO punches (at_utc, \"date\", kind) VALUES (?1, ?2, ?3)",

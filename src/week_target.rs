@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::cli::WeekTargetArgs;
@@ -78,7 +78,7 @@ pub fn echo_line(week: &WeekId, minutes: i64) -> String {
 /// wins. The order is WEEK_ID, then the DURATION parse, then the 168h
 /// cap. All three run before the single upsert call, so a failure at
 /// any step cannot leave a write behind.
-pub fn apply(conn: &Connection, today: NaiveDate, args: &WeekTargetArgs) -> anyhow::Result<String> {
+pub fn apply(conn: &Connection, today: Date, args: &WeekTargetArgs) -> anyhow::Result<String> {
     let (week_tok, dur_tok) = args.split();
 
     let week = match week_tok {
@@ -102,7 +102,7 @@ pub fn apply(conn: &Connection, today: NaiveDate, args: &WeekTargetArgs) -> anyh
 /// output fails.
 pub fn run<W: Write>(
     conn: &Connection,
-    today: NaiveDate,
+    today: Date,
     args: &WeekTargetArgs,
     out: &mut W,
 ) -> anyhow::Result<()> {
@@ -115,6 +115,7 @@ pub fn run<W: Write>(
 mod tests {
     use super::*;
     use crate::db;
+    use jiff::civil;
 
     fn new_conn() -> Connection {
         let mut conn = Connection::open_in_memory().expect("open in-memory db");
@@ -185,7 +186,7 @@ mod tests {
     #[test]
     fn set_week_target_keys_on_normalized_id() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2026, 2, 12).unwrap();
+        let today = civil::date(2026, 2, 12);
         let from_unpadded = parse_week_id("2026-7", today).unwrap();
         let from_padded = parse_week_id("2026-07", today).unwrap();
         set_week_target(&conn, &from_unpadded, 100).unwrap();
@@ -207,7 +208,7 @@ mod tests {
     #[test]
     fn apply_returns_echo_and_writes_row() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         let line = apply(&conn, today, &args(&["2026-41", "20h"])).unwrap();
         assert_eq!(line, "Week 2026-41 target: 20h 00m");
         assert_eq!(get_week_target(&conn, &wk(2026, 41)).unwrap(), Some(1200));
@@ -216,7 +217,7 @@ mod tests {
     #[test]
     fn apply_without_week_echoes_current_week() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2026, 2, 12).unwrap();
+        let today = civil::date(2026, 2, 12);
         let line = apply(&conn, today, &args(&["33h30m"])).unwrap();
         assert_eq!(line, "Week 2026-07 target: 33h 30m");
     }
@@ -224,7 +225,7 @@ mod tests {
     #[test]
     fn apply_failures_return_err_and_write_nothing() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         assert!(apply(&conn, today, &args(&["2027-53", "20h"])).is_err());
         assert!(apply(&conn, today, &args(&["2026-07", "abc"])).is_err());
         assert_eq!(row_count(&conn), 0);
@@ -236,7 +237,7 @@ mod tests {
     #[test]
     fn explicit_week_id_writes_that_week() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         run(
             &conn,
             today,
@@ -251,7 +252,7 @@ mod tests {
     #[test]
     fn omitted_week_id_defaults_to_current_week() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2026, 2, 12).unwrap(); // Thu, ISO week 2026-07
+        let today = civil::date(2026, 2, 12); // Thu, ISO week 2026-07
         run(&conn, today, &args(&["33h30m"]), &mut std::io::sink()).unwrap();
         assert_eq!(row_count(&conn), 1);
         assert_eq!(get_week_target(&conn, &wk(2026, 7)).unwrap(), Some(2010));
@@ -260,7 +261,7 @@ mod tests {
         // (per date.rs's own T73 fixture) — the ISO year, not the
         // Gregorian one, must be used.
         let conn2 = new_conn();
-        let boundary_today = NaiveDate::from_ymd_opt(2025, 12, 29).unwrap();
+        let boundary_today = civil::date(2025, 12, 29);
         run(
             &conn2,
             boundary_today,
@@ -275,7 +276,7 @@ mod tests {
     #[test]
     fn zero_duration_accepted() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         run(
             &conn,
             today,
@@ -300,7 +301,7 @@ mod tests {
     #[test]
     fn negative_duration_rejected_no_write() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         let err = run(
             &conn,
             today,
@@ -318,7 +319,7 @@ mod tests {
     // R5
     #[test]
     fn malformed_week_id_rejected_no_write() {
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         for bad in ["0", "abcd", "2027-53"] {
             let conn = new_conn();
             let err = run(&conn, today, &args(&[bad, "33h30m"]), &mut std::io::sink()).unwrap_err();
@@ -334,7 +335,7 @@ mod tests {
     #[test]
     fn unpadded_week_id_normalized() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         run(
             &conn,
             today,
@@ -348,7 +349,7 @@ mod tests {
     // R7
     #[test]
     fn malformed_duration_rejected_no_write() {
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         for bad in ["10", "10x", ""] {
             let conn = new_conn();
             let err =
@@ -366,7 +367,7 @@ mod tests {
     #[test]
     fn week_id_validated_before_duration() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         let err = run(
             &conn,
             today,
@@ -382,7 +383,7 @@ mod tests {
     #[test]
     fn override_replaces_not_duplicates() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         run(
             &conn,
             today,
@@ -405,7 +406,7 @@ mod tests {
     #[test]
     fn succeeds_for_a_week_with_no_data() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         run(
             &conn,
             today,
@@ -420,7 +421,7 @@ mod tests {
 
     #[test]
     fn cap_boundary_values_are_accepted() {
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         for dur in ["168h", "167h60m", "10080m"] {
             let conn = new_conn();
             let line = apply(&conn, today, &args(&["2026-41", dur])).unwrap();
@@ -431,7 +432,7 @@ mod tests {
 
     #[test]
     fn over_cap_is_rejected_after_the_parse_and_writes_nothing() {
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         let cases = [
             (
                 "168h1m",
@@ -470,7 +471,7 @@ mod tests {
     #[test]
     fn cap_runs_after_the_week_id_check() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         let err = apply(&conn, today, &args(&["2027-53", "200h"])).unwrap_err();
         assert!(err.downcast_ref::<crate::date::DateWeekError>().is_some());
         assert!(err.downcast_ref::<TargetTooLarge>().is_none());
@@ -479,7 +480,7 @@ mod tests {
     #[test]
     fn i64_overflow_keeps_the_format_error() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         let err = apply(&conn, today, &args(&["2026-41", "9999999999999999999h"])).unwrap_err();
         assert!(matches!(
             err.downcast_ref::<crate::time::DurationParseError>(),
@@ -493,7 +494,7 @@ mod tests {
     #[test]
     fn run_writes_the_echo_line() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         let mut out = Vec::new();
         run(&conn, today, &args(&["2026-41", "20h"]), &mut out).unwrap();
         assert_eq!(
@@ -505,7 +506,7 @@ mod tests {
     #[test]
     fn run_keeps_the_target_when_output_fails() {
         let conn = new_conn();
-        let today = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        let today = civil::date(2020, 1, 1);
         let mut full: &mut [u8] = &mut [];
         let err = run(&conn, today, &args(&["2026-41", "20h"]), &mut full).unwrap_err();
         assert!(err.downcast_ref::<crate::OutputError>().is_some());

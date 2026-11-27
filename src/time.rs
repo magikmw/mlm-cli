@@ -6,12 +6,13 @@
 //! and every duration shown to a user goes through [`format_minutes`]
 //! (SPEC §4.2). There is no second formatter.
 
-use chrono::NaiveTime;
+use jiff::Timestamp;
+use jiff::civil::Time;
 
 /// Parses a `TIME` argument (§3.1): `HH:MM`, `HHMM`, or `HH` (minute
 /// defaults to 0). Valid range is 00:00-23:59 inclusive; 24:00 is
 /// rejected (§6.1), never treated as next-day midnight.
-pub fn parse_time(input: &str) -> Result<NaiveTime, TimeParseError> {
+pub fn parse_time(input: &str) -> Result<Time, TimeParseError> {
     let invalid = || TimeParseError::InvalidFormat(input.to_string());
 
     let (hour, minute) = match input.split_once(':') {
@@ -30,11 +31,19 @@ pub fn parse_time(input: &str) -> Result<NaiveTime, TimeParseError> {
         },
     };
 
-    NaiveTime::from_hms_opt(hour, minute, 0).ok_or(TimeParseError::OutOfRange {
+    // Both parts are at most 99, so the casts cannot wrap.
+    Time::new(hour as i8, minute as i8, 0, 0).map_err(|_| TimeParseError::OutOfRange {
         input: input.to_string(),
         hour,
         minute,
     })
+}
+
+/// `instant` with seconds and nanoseconds set to zero (§4.1). Clock
+/// instants only.
+pub fn floor_to_minute(instant: Timestamp) -> Timestamp {
+    let second = instant.as_second();
+    Timestamp::from_second(second - second.rem_euclid(60)).unwrap_or(instant)
 }
 
 /// True when `s` is between `min` and `max` ASCII digits, inclusive.
@@ -178,8 +187,20 @@ impl std::error::Error for DurationParseError {}
 mod tests {
     use super::*;
 
-    fn t(hour: u32, minute: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(hour, minute, 0).unwrap()
+    fn t(hour: u32, minute: u32) -> Time {
+        Time::new(hour as i8, minute as i8, 0, 0).expect("test fixture is a real time")
+    }
+
+    #[test]
+    fn floor_to_minute_drops_seconds_and_fractions() {
+        let at: Timestamp = "2026-10-25T01:22:37.5Z".parse().unwrap();
+        let want: Timestamp = "2026-10-25T01:22:00Z".parse().unwrap();
+        assert_eq!(floor_to_minute(at), want);
+    }
+
+    #[test]
+    fn floor_to_minute_keeps_an_instant_whose_floor_is_out_of_range() {
+        assert_eq!(floor_to_minute(Timestamp::MIN), Timestamp::MIN);
     }
 
     // --- TIME, valid (plan cases 1-10) ---

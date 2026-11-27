@@ -8,7 +8,7 @@
 
 use std::io::Write;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rusqlite::Connection;
 
 use crate::cli::ExportNotesArgs;
@@ -18,10 +18,7 @@ use crate::storage::{self, Note};
 
 /// The inclusive `(first, last)` dates the flags name. Clap's group
 /// guarantees at most one flag is set.
-pub fn resolve_range(
-    args: &ExportNotesArgs,
-    today: NaiveDate,
-) -> Result<(NaiveDate, NaiveDate), DateWeekError> {
+pub fn resolve_range(args: &ExportNotesArgs, today: Date) -> Result<(Date, Date), DateWeekError> {
     if let Some(s) = &args.date {
         let date = resolve_date(s, today)?;
         return Ok((date, date));
@@ -47,7 +44,7 @@ pub fn render_lines(notes: &[Note]) -> String {
 /// written, so stdout stays empty.
 pub fn run_notes<W: Write>(
     conn: &Connection,
-    today: NaiveDate,
+    today: Date,
     args: &ExportNotesArgs,
     out: &mut W,
 ) -> anyhow::Result<()> {
@@ -62,10 +59,10 @@ mod tests {
     use super::*;
     use crate::date::{ArgKind, Cause};
     use crate::db;
-    use chrono::{TimeZone, Utc};
+    use crate::test_support::ts;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
     fn args(date: Option<&str>, week: Option<&str>, month: Option<&str>) -> ExportNotesArgs {
@@ -76,12 +73,12 @@ mod tests {
         }
     }
 
-    fn note(id: i64, date: NaiveDate, body: &str) -> Note {
+    fn note(id: i64, date: Date, body: &str) -> Note {
         Note {
             id,
             date,
             body: body.to_string(),
-            created_at_utc: Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+            created_at_utc: ts(2026, 1, 1, 0, 0, 0),
         }
     }
 
@@ -244,7 +241,7 @@ mod tests {
     #[test]
     fn run_notes_writes_lines() {
         let conn = fresh_db();
-        let at = Utc.with_ymd_and_hms(2026, 10, 19, 10, 0, 0).unwrap();
+        let at = ts(2026, 10, 19, 10, 0, 0);
         storage::insert_note(&conn, d(2026, 10, 19), "piped", at).unwrap();
         let a = args(Some("2026-10-19"), None, None);
         let mut out = Vec::new();

@@ -1,7 +1,8 @@
 use std::ffi::OsString;
 use std::io::Write;
 
-use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use mlm::cli::{self, Cli, Command, DeleteTarget, ExportTarget, WeekAction};
 use mlm::{commands, db, export, status, week_target, week_view};
 
@@ -16,8 +17,9 @@ fn run() -> i32 {
     // Help, version and usage errors go through `ParseFailure::report`
     // (exit 0 for help/version, 2 for usage errors).
     let args: Vec<OsString> = std::env::args_os().collect();
-    let cli = match cli::parse(&args) {
-        Ok(cli) => cli,
+    let provider = || -> anyhow::Result<TimeZone> { Ok(TimeZone::system()) };
+    let (cli, tz) = match cli::parse(&args, &provider) {
+        Ok(parsed) => parsed,
         Err(failure) => return failure.report(),
     };
 
@@ -36,24 +38,21 @@ fn run() -> i32 {
     // downstream consumer (punch instant, note created_at_utc, today's
     // date) sees the same minute-granular instant. The truncation runs
     // on the UTC instant, so a repeated local hour cannot make it fail.
-    let now = minute_floor(Utc::now(), &Local);
+    let now = minute_floor(Timestamp::now(), &tz);
 
     let mut stdout = std::io::stdout().lock();
-    let result = dispatch(&cli, now, &mut stdout);
+    let result = dispatch(&cli, &now, &mut stdout);
     report(&result, &mut std::io::stderr())
 }
 
 /// `instant` truncated to the whole minute, in `tz`. The truncation runs
-/// in UTC, which has one instant per wall time, so it never fails.
-fn minute_floor<Tz: TimeZone>(instant: DateTime<Utc>, tz: &Tz) -> DateTime<Tz> {
-    instant
-        .with_second(0)
-        .and_then(|t| t.with_nanosecond(0))
-        .unwrap_or(instant)
-        .with_timezone(tz)
+/// on the UTC instant, which has one instant per wall time, so it never
+/// fails.
+fn minute_floor(instant: Timestamp, tz: &TimeZone) -> ZonedDateTime {
+    ZonedDateTime::new(mlm::time::floor_to_minute(instant), tz.clone())
 }
 
-fn dispatch<W: Write>(cli: &Cli, now: DateTime<Local>, out: &mut W) -> anyhow::Result<()> {
+fn dispatch<W: Write>(cli: &Cli, now: &ZonedDateTime, out: &mut W) -> anyhow::Result<()> {
     // E6: `db::connect()` returns `Err`, never panics.
     let mut conn = db::connect()?;
     log::debug!("db path: {:?}", db::default_db_path());
@@ -73,12 +72,12 @@ fn dispatch<W: Write>(cli: &Cli, now: DateTime<Local>, out: &mut W) -> anyhow::R
         // `week`/`week target`: `action: Some(Target(..))` routes to
         // `week_target::run`; `action: None` renders the week view.
         Command::Week(args) => match &args.action {
-            Some(WeekAction::Target(t)) => week_target::run(&conn, now.date_naive(), t, out),
+            Some(WeekAction::Target(t)) => week_target::run(&conn, now.date(), t, out),
             None => week_view::run(&conn, now, args, out),
         },
         Command::Status { date } => status::run(&conn, now, date.as_deref(), out),
         Command::Export(args) => match &args.target {
-            ExportTarget::Notes(a) => export::run_notes(&conn, now.date_naive(), a, out),
+            ExportTarget::Notes(a) => export::run_notes(&conn, now.date(), a, out),
         },
     }
 }
@@ -99,12 +98,14 @@ fn report<W: Write>(result: &anyhow::Result<()>, stderr: &mut W) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Offset;
-    use chrono_tz::Europe::Warsaw;
+    use jiff::civil;
     use mlm::OutputError;
     use std::io::{self, ErrorKind};
 
-    fn utc(s: &str) -> DateTime<Utc> {
+    // Contract 3 (src/test_support.rs): stands in for Europe/Warsaw.
+    const WARSAW: &str = "CET-1CEST,M3.5.0,M10.5.0/3";
+
+    fn ts(s: &str) -> Timestamp {
         s.parse().expect("test fixture is an RFC 3339 instant")
     }
 
@@ -166,21 +167,26 @@ mod tests {
 
     #[test]
     fn minute_floor_keeps_a_second_pass_instant() {
-        let instant = utc("2026-10-25T01:22:37.5Z");
-        assert!(instant.with_timezone(&Warsaw).with_second(0).is_none());
-
-        let floored = minute_floor(instant, &Warsaw);
-        assert_eq!(floored.with_timezone(&Utc), utc("2026-10-25T01:22:00Z"));
-        assert_ne!(floored.with_timezone(&Utc), utc("2026-10-25T00:22:00Z"));
-        assert_eq!(floored.naive_local().to_string(), "2026-10-25 02:22:00");
-        assert_eq!(floored.offset().fix().local_minus_utc(), 3600);
+        let tz = TimeZone::posix(WARSAW).unwrap();
+        let floored = minute_floor(ts("2026-10-25T01:22:37.5Z"), &tz);
+        assert_eq!(floored.timestamp(), ts("2026-10-25T01:22:00Z"));
+        assert_ne!(floored.timestamp(), ts("2026-10-25T00:22:00Z"));
+        assert_eq!(
+            floored.datetime(),
+            civil::datetime(2026, 10, 25, 2, 22, 0, 0)
+        );
+        assert_eq!(floored.offset().seconds(), 3600);
     }
 
     #[test]
     fn minute_floor_keeps_a_first_pass_instant() {
-        let floored = minute_floor(utc("2026-10-25T00:22:37Z"), &Warsaw);
-        assert_eq!(floored.with_timezone(&Utc), utc("2026-10-25T00:22:00Z"));
-        assert_eq!(floored.naive_local().to_string(), "2026-10-25 02:22:00");
-        assert_eq!(floored.offset().fix().local_minus_utc(), 7200);
+        let tz = TimeZone::posix(WARSAW).unwrap();
+        let floored = minute_floor(ts("2026-10-25T00:22:37Z"), &tz);
+        assert_eq!(floored.timestamp(), ts("2026-10-25T00:22:00Z"));
+        assert_eq!(
+            floored.datetime(),
+            civil::datetime(2026, 10, 25, 2, 22, 0, 0)
+        );
+        assert_eq!(floored.offset().seconds(), 7200);
     }
 }

@@ -23,6 +23,9 @@ pub mod week;
 pub mod week_target;
 pub mod week_view;
 
+#[cfg(test)]
+pub(crate) mod test_support;
+
 use std::io::{ErrorKind, Write};
 
 /// What a shell reports for a process killed by `SIGPIPE` (§6.3).
