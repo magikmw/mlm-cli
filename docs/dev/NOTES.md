@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 187
+- **Next entry**: 188
 - **Last release**: `v0.5.1`
 - **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (merge gate done, phase 13 next), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Active changeset**: `jiff-migration` (reviewed, release prep), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2638,6 +2638,25 @@ the merged tree passed: fmt, clippy, 1083 tests, the same suite with
 confirmed the zone error exits 1 before creating a database. The
 Windows `status_cli` un-ignore and `TZ=Nowhere/Land` on Windows and
 macOS are unverified until CI runs.
+
+### 187. jiff-migration final review and fix pass
+
+Phase 13 ran on Opus, at the user's request. Report:
+`plans/reports/jiff-migration-final-review.md`, verdict
+ship-with-followups.
+
+- F1: spec §3.3 now says `MONTH` accepts 0000-9998, matching the code.
+- F2 not fixed: year-9999 week ids and months keep the existing vague
+  out-of-range text, as accepted in entry 184.
+- F3, F4, F5 closed in a fix pass (`plans/reports/jiff-migration-fixpass.md`).
+  The vacuous zone test is gone, the seed tool resolves the zone through
+  `mlm::zone`, and one doc comment is reflowed.
+- V1: the reviewer's hook refused `cargo deny`. The coordinator ran it
+  on the merged tree, and it passed.
+
+SPEC.md §2.1, §3.6, §3.8, §6.1 and §6.3, README.md and AGENTS.md are
+updated for `jiff` and `MLM_TZ`. Phase 14 was skipped, because the user
+asked to go to release after a clear review.
 
 ## Open questions (still need answers)
 
