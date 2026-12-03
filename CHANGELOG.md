@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.0] - 2026-12-03
+
+### 🚀 Features
+
+- `MLM_TZ` picks mlm's time zone ahead of `TZ` and the system zone. It takes an IANA name such as `Europe/Warsaw`, and an empty value counts as unset
+- Windows now reads `MLM_TZ` and `TZ`, as Linux and macOS already read `TZ`. The Windows binary carries its own copy of the tz rules, so a zone rule change reaches Windows users with a new mlm release
+
+### 🐛 Bug Fixes
+
+- An unknown `MLM_TZ` or `TZ`, or a system zone mlm can't read, is now an error. mlm prints one `error:` line naming the bad value and exits 1 before touching the database. It used to fall back silently to another zone. `--help` and `--version` still work
+- In a zone whose midnight falls in a spring-forward gap, a day now starts at the gap's end. It used to start at midnight UTC
+
+### 📚 Documentation
+
+- README documents `MLM_TZ` in a new "Time zone" section
+
+### ⚙️ Miscellaneous Tasks
+
+- `chrono` and `chrono-tz` are replaced by `jiff`, clearing the unmaintained advisories RUSTSEC-2026-0543 and RUSTSEC-2026-0555. Output, parsing and stored data are unchanged
+- `env_logger` updated to 0.11.12
+
 ## [0.5.1] - 2026-11-25
 
 ### 🐛 Bug Fixes
