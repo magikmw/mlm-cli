@@ -130,7 +130,8 @@ fn t15_malformed_date_exits_nonzero_with_stderr_message() {
 /// Cross-cutting: DST-safe per-instant conversion (§2.1, F12) end-to-end
 /// through `status`'s rendering path, not just the storage layer
 /// (Milestone 4 already covers storage in `src/storage.rs`'s D1/D2
-/// tests, using an explicit zone value built in the unit tests). Two completed stints straddle Europe/Warsaw's real
+/// tests, using an explicit zone value built in the unit tests). Two
+/// completed stints straddle Europe/Warsaw's real
 /// 2026 spring-forward (2026-03-29 02:00 -> 03:00 CET->CEST): one on
 /// 2026-03-28 (still UTC+1) and one on 2026-03-30 (already UTC+2). Both
 /// are the *same* local wall-clock stint (12:00-13:00), stored as
