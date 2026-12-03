@@ -37,6 +37,10 @@ mapping (`exit_code`: 0, 1, or 141 for a broken stdout pipe),
 - `src/time.rs` — TIME/DURATION parsing and the one duration formatter
 - `src/date.rs` — DATE/WEEK_ID/MONTH parsing, `WeekId`, and a month's
   first and last day
+- `src/zone.rs` — local zone resolution (`MLM_TZ`, then `TZ`, then the
+  OS zone) and the zone error
+- `src/test_support.rs` — `#[cfg(test)]` POSIX rule-string zones for
+  DST unit tests
 - `src/storage.rs` — `Punch`/`PunchKind`/`Note`, punch/note inserts,
   the per-date reads (`punches_for_date` and `notes_for_date`, which
   `delete` uses and `status` uses for its notes), the deletes
