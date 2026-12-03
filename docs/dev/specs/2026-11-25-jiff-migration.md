@@ -122,9 +122,9 @@ Against `v0.5.1`:
 
 ### 3.3 Edges that change
 
-- `WEEK_ID` and `MONTH` accept years 1000 to 9998. A year-9999 week id
-  or month gets the existing out-of-range error for its kind, as a
-  year below 1000 does today. `jiff` dates end at 9999-12-31, and the
+- `WEEK_ID` accepts years 1000 to 9998, and `MONTH` accepts 0000 to
+  9998. A year-9999 week id or month gets the existing out-of-range
+  error for its kind, as an out-of-range year does today. `jiff` dates end at 9999-12-31, and the
   cap keeps every week and month well inside that range. `DATE` keeps
   its 1000-9999 range.
 - A `-N` offset past the representable range keeps its existing
