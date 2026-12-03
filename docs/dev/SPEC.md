@@ -108,11 +108,31 @@ Every conversion is **per-instant**, using whatever UTC offset applied
 "now"'s offset) and reused. This matters concretely across a DST
 transition: a punch made before the transition and one made after both
 convert correctly using their own moment's offset, rather than one of
-them silently displaying an hour off. `chrono`'s timezone-aware
-conversion (via the system tz database) does this correctly as long as
-every conversion call passes the specific instant, not a cached offset.
+them silently displaying an hour off. `jiff`'s zone-aware conversion
+does this correctly as long as every conversion call passes the
+specific instant, not a cached offset.
 
-Three DST edge cases this raises, all resolved explicitly rather than
+mlm picks its local zone from the first of these that is set:
+
+1. `MLM_TZ`, an IANA zone name such as `Europe/Warsaw`
+2. `TZ`, in any form `jiff` reads (IANA name, POSIX rule string, or
+   zone file path)
+3. the operating system's configured zone
+
+- `MLM_TZ` takes IANA names only. An empty `MLM_TZ` counts as unset.
+- An empty `TZ` means UTC.
+- A set value that names no known zone, or is not valid UTF-8, is an
+  error. mlm never falls through to the next source.
+- When no source yields a zone, that is an error too (e.g. a Windows
+  zone with no IANA mapping, or a Unix host with no usable
+  `/etc/localtime`).
+- On Windows the tz rules are built into the binary. On Linux and
+  macOS mlm reads the system tz database.
+
+The zone error is a hard error (§6.1). `--help` and `--version` work
+without a zone.
+
+Four DST edge cases this raises, all resolved explicitly rather than
 left to whatever the conversion library happens to do by default:
 
 - **Spring-forward gap**: a typed local `TIME` that doesn't correspond
@@ -126,6 +146,9 @@ left to whatever the conversion library happens to do by default:
   So a punch made in the second pass, typed or not, stores the
   first-pass instant, earlier than the real clock by the length of the
   shift (one hour in most zones).
+- **Skipped midnight**: in a zone whose midnight falls in a
+  spring-forward gap, the day starts at the gap's end, its first real
+  instant.
 - **Current time in the repeated hour**: taking the current time never
   fails. `now` is the current instant truncated to the whole minute
   (§4.1), in the repeated hour as in any other, so every command works
@@ -374,8 +397,8 @@ ASCII digits, N is at least `1`, and leading zeros are tolerated
 (`-01` = `-1`, `-07` is seven weeks ago), so `-0` is rejected. `-N`
 crosses year boundaries and week 53. On 2026-01-05 (week 2026-02),
 `-2` is `2025-52`. On 2027-01-04 (week 2027-01), `-1` is `2026-53` and
-`-2` is `2026-52`. The earliest week `-N` reaches is `1000-01` (§6.1).
-There is no `+N` (§1.2), so a future week takes `YYYY-WW` or `WW`.
+`-2` is `2026-52`. The year runs from `1000` to `9998`, so the earliest
+week `-N` reaches is `1000-01` (§6.1). There is no `+N` (§1.2), so a future week takes `YYYY-WW` or `WW`.
 `mlm week --help` lists `WEEK_ID` as this:
 ``Week to show: YYYY-WW (e.g. 2026-07), a bare week number (e.g. 7), or `-N` for N weeks before this one (e.g. `-1` = last week). Defaults to the current week``.
 
@@ -519,7 +542,7 @@ subcommand, and `notes` is the only one.
   year, or `-N` for N calendar months before the current one. The
   calendar year is not the ISO year, so on 2025-12-30 `-m 1` is
   `2025-01`. The year is exactly four digits, and any value from
-  `0000` to `9999` is accepted. February runs to the 28th or the 29th
+  `0000` to `9998` is accepted. February runs to the 28th or the 29th
   by the calendar.
 
 `-N` has the grammar of §3.6 for both flags, so `-0` is rejected and
@@ -861,6 +884,15 @@ and still exits `0`.
 
 ### 6.1 Hard errors (reject, no write)
 
+- No usable local time zone (§2.1). mlm checks this before any read
+  or write, and before reporting a usage error. It prints one line:
+
+  `error: can't determine the local time zone; set MLM_TZ to an IANA name such as Europe/Warsaw`
+
+  When a set value caused it, the line names the variable and value
+  before the `;`, e.g. `(MLM_TZ="Nowhere/Land" is not a known zone)`,
+  `(TZ="Nowhere/Land" is not a usable zone)`, or `is not valid UTF-8`.
+  Control characters in the value are escaped.
 - Malformed `TIME` (§3.1): doesn't match `HH:MM`/`HHMM`/`HH`, or an
   out-of-range hour/minute (`25:00`, `9:75`).
 - Malformed `DATE` (`YYYY-MM-DD`, or a `-N` shorthand where accepted):
@@ -901,12 +933,18 @@ and still exits `0`.
 
   Any other value starting with `+` (`+1x`, `+`) gets the plain shape
   message. `<input>` is the value as typed.
+- An out-of-range `WEEK_ID` (§3.6), week `0` or a year outside
+  `1000` to `9998`, prints this:
+
+  `invalid WEEK_ID "<input>": week number must be 1 or greater`
+
 - Malformed `MONTH` (§3.8). A value that is not `YYYY-MM`, `YYYY-M`, a
   bare `M`/`MM` or a `-N`, `-0` included, prints this:
 
   `invalid MONTH "<input>": expected YYYY-MM, MM or -N (N >= 1)`
 
-  A month number of `0` or above `12` prints this:
+  A month number of `0` or above `12`, or a year of `9999`, prints
+  this:
 
   `invalid MONTH "<input>": month must be 1-12`
 
@@ -1007,7 +1045,7 @@ the anomaly is data to look at and not a tool failure). Nonzero on any
 failed output write) exits `1`, except a broken pipe on stdout, which
 exits `141` (below). A usage error from the argument parser (an unknown
 flag, a missing argument, the `week WEEK_ID target DURATION` shape)
-exits `2`.
+exits `2`, unless the zone check also fails, which exits `1` (§6.1).
 
 A failed write to stdout is a runtime error, not a §6.1 rejection,
 because a write command may already have committed its change:

@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use chrono::{Days, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 use mlm::date::{WeekId, format_date};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -20,6 +22,7 @@ fn mlm(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .env_remove("RUST_LOG")
         .output()
         .expect("failed to run mlm binary")
@@ -42,7 +45,7 @@ fn fresh() -> (TempDir, PathBuf) {
 }
 
 /// Seed one note on `date`, created at noon UTC of that date.
-fn seed_on(db: &Path, date: NaiveDate, body: &str) {
+fn seed_on(db: &Path, date: Date, body: &str) {
     let day = format_date(date);
     let conn = Connection::open(db).expect("open db");
     conn.execute(
@@ -80,18 +83,22 @@ fn fails(db: &Path, args: &[&str], code: i32, want_stderr: &str) {
 }
 
 /// Run `f(today)` until a run starts and ends on the same UTC date.
-fn on_stable_today(f: impl Fn(NaiveDate)) {
+fn utc_today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
+}
+
+fn on_stable_today(f: impl Fn(Date)) {
     loop {
-        let today = Utc::now().date_naive();
+        let today = utc_today();
         f(today);
-        if Utc::now().date_naive() == today {
+        if utc_today() == today {
             return;
         }
     }
 }
 
-fn last_week(today: NaiveDate) -> WeekId {
-    WeekId::from_date(today - Days::new(7))
+fn last_week(today: Date) -> WeekId {
+    WeekId::from_date(today - Span::new().days(7))
 }
 
 // --- shape and offset errors ----------------------------------------------

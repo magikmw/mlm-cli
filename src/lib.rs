@@ -22,6 +22,10 @@ pub mod time;
 pub mod week;
 pub mod week_target;
 pub mod week_view;
+pub mod zone;
+
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use std::io::{ErrorKind, Write};
 

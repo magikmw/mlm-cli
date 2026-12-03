@@ -6,7 +6,9 @@
 //! module constructs [`DateAnomalies`] field by field. Everything here is
 //! pure: no database, no clock beyond the injected `now_utc`.
 
-use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 
 use crate::date::{format_date, format_date_with_weekday};
 use crate::render;
@@ -37,7 +39,7 @@ pub struct DateContext {
 pub struct DateAnomalies {
     /// The date this block belongs to. Fills every `D` in this date's
     /// own `fix:`/`or:` lines (§7.3).
-    pub date: NaiveDate,
+    pub date: Date,
 
     /// How many trailing unmatched starts this date has. 0 or 1 is
     /// normal; >= 2 is E7.
@@ -48,11 +50,11 @@ pub struct DateAnomalies {
     /// > 1` (E7's fix line names it, e.g. "14:00" in the spec's worked
     /// example: "the latest open start on the date"). `None` iff
     /// `open_stint_count == 0`.
-    pub latest_open_start: Option<NaiveTime>,
+    pub latest_open_start: Option<Time>,
 
     /// One entry per orphaned end (E8), ascending by instant. Never
     /// deduplicated, never coalesced.
-    pub orphaned_end_times: Vec<NaiveTime>,
+    pub orphaned_end_times: Vec<Time>,
 
     /// Set iff this date has exactly one open start AND it is stale
     /// (age >= 2). Never set when
@@ -62,12 +64,12 @@ pub struct DateAnomalies {
     /// Set to the previous calendar date iff this date and its
     /// predecessor form a refused join with THIS date as the later
     /// (orphaned-end) side (§4.3.1).
-    pub refused_join_with_previous: Option<NaiveDate>,
+    pub refused_join_with_previous: Option<Date>,
 
     /// Set to the next calendar date iff this date and its successor
     /// form a refused join with THIS date as the earlier
     /// (open-start) side (§4.3.1).
-    pub refused_join_with_next: Option<NaiveDate>,
+    pub refused_join_with_next: Option<Date>,
 
     /// One entry per overlapping pair of stints, ordered by first start
     /// then second start (§3.2.1).
@@ -76,7 +78,7 @@ pub struct DateAnomalies {
     /// The local time of the first punch on the date strictly after the
     /// latest open start (§3.2.2). `None` when nothing follows or no start
     /// is open. Feeds the E7 and stale-start stop hints.
-    pub latest_open_next: Option<NaiveTime>,
+    pub latest_open_next: Option<Time>,
 }
 
 /// One stint's part on a single date. `start` and `end` bound that part and
@@ -86,16 +88,16 @@ pub struct DateAnomalies {
 /// marks today's running stint, whose `end` is `now`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StintSpan {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-    pub full_start: DateTime<Utc>,
-    pub full_end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
+    pub full_start: Timestamp,
+    pub full_end: Timestamp,
     pub open: bool,
 }
 
 impl StintSpan {
     /// A span whose label times equal its bounds.
-    fn whole(start: DateTime<Utc>, end: DateTime<Utc>, open: bool) -> Self {
+    fn whole(start: Timestamp, end: Timestamp, open: bool) -> Self {
         Self {
             start,
             end,
@@ -114,14 +116,14 @@ impl StintSpan {
     }
 
     /// The stint's real range, as the status stint list prints it.
-    fn label(&self) -> String {
-        let start = render::local_time(self.full_start).format("%H:%M");
+    fn label(&self, tz: &TimeZone) -> String {
+        let start = render::local_time(self.full_start, tz).strftime("%H:%M");
         if self.open {
             format!("{start}-now")
         } else {
             format!(
                 "{start}-{}",
-                render::local_time(self.full_end).format("%H:%M")
+                render::local_time(self.full_end, tz).strftime("%H:%M")
             )
         }
     }
@@ -159,7 +161,7 @@ pub fn overlap_pairs(mut spans: Vec<StintSpan>) -> Vec<OverlapPair> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StaleOpenStart {
     /// Local time of the (only) open start.
-    pub time: NaiveTime,
+    pub time: Time,
     /// `today - date` in whole days. Always >= 2 -- callers never
     /// construct this with a smaller value.
     pub age_days: i64,
@@ -168,7 +170,7 @@ pub struct StaleOpenStart {
 impl DateAnomalies {
     /// A date with no anomaly. Fixtures extend it with struct update
     /// syntax, so a field added later never breaks them.
-    pub fn none(date: NaiveDate) -> Self {
+    pub fn none(date: Date) -> Self {
         Self {
             date,
             open_stint_count: 0,
@@ -198,17 +200,17 @@ impl DateAnomalies {
     /// stale, then E8 (ascending instant), then overlap (per pair), then
     /// refused-join-with-previous, then refused-join-with-next. Empty vec
     /// when `has_any()` is false. Does NOT include lookback lines.
-    pub fn detail_lines(&self) -> Vec<String> {
+    pub fn detail_lines(&self, tz: &TimeZone) -> Vec<String> {
         let mut out = Vec::new();
         out.extend(self.e7_lines());
         out.extend(self.stale_lines());
         out.extend(self.e8_lines());
-        out.extend(self.overlap_lines());
+        out.extend(self.overlap_lines(tz));
         out.extend(self.refused_join_lines());
         out
     }
 
-    fn overlap_lines(&self) -> Vec<String> {
+    fn overlap_lines(&self, tz: &TimeZone) -> Vec<String> {
         let d = format_date(self.date);
         self.overlaps
             .iter()
@@ -216,8 +218,8 @@ impl DateAnomalies {
                 [
                     format!(
                         "[!] overlapping stints {} and {} (the overlap counts twice)",
-                        p.first.label(),
-                        p.second.label()
+                        p.first.label(tz),
+                        p.second.label(tz)
                     ),
                     format!(
                         "    fix: mlm delete punch --date {d}  (lists punches; rerun with the number of the punch to remove)"
@@ -253,7 +255,7 @@ impl DateAnomalies {
         };
         debug_assert!(stale.age_days >= 2, "stale open start must be age >= 2");
         let d = format_date(self.date);
-        let time = stale.time.format("%H:%M");
+        let time = stale.time.strftime("%H:%M");
         vec![
             format!(
                 "[!] unclosed start at {time}, {} days old (no stop recorded)",
@@ -274,7 +276,7 @@ impl DateAnomalies {
         for t in &self.orphaned_end_times {
             out.push(format!(
                 "[!] orphaned end at {} (no matching start)",
-                t.format("%H:%M")
+                t.strftime("%H:%M")
             ));
             out.extend(orphan_hint_lines(self.date, *t));
         }
@@ -299,7 +301,7 @@ impl DateAnomalies {
     }
 }
 
-fn refused_join_line(named: NaiveDate, earlier: NaiveDate, later: NaiveDate) -> String {
+fn refused_join_line(named: Date, earlier: Date, later: Date) -> String {
     format!(
         "[!] not joined to {} across midnight (a join needs exactly one open start on {} and exactly one unmatched end, as {}'s first punch)",
         format_date_with_weekday(named),
@@ -310,9 +312,9 @@ fn refused_join_line(named: NaiveDate, earlier: NaiveDate, later: NaiveDate) -> 
 
 /// `status`'s two E8 hint lines for an orphaned end at `time` on `date`
 /// (§7.3). `mlm stop`'s warning prints the same two lines.
-pub fn orphan_hint_lines(date: NaiveDate, time: NaiveTime) -> [String; 2] {
+pub fn orphan_hint_lines(date: Date, time: Time) -> [String; 2] {
     let d = format_date(date);
-    let time = time.format("%H:%M");
+    let time = time.strftime("%H:%M");
     [
         format!("    fix: mlm start HH:MM --date {d}  (a time before {time})"),
         format!(
@@ -323,7 +325,7 @@ pub fn orphan_hint_lines(date: NaiveDate, time: NaiveTime) -> [String; 2] {
 
 /// Classifies the date's three buckets: the splice-aware day view and the
 /// three raw views.
-pub fn classify_context(b: &DateBuckets<'_>, now_utc: DateTime<Utc>) -> DateContext {
+pub fn classify_context(b: &DateBuckets<'_>, now_utc: Timestamp) -> DateContext {
     DateContext {
         day: stint::classify_at(b.prev, b.day, b.next, now_utc),
         prev_raw: stint::classify(b.prev, now_utc),
@@ -337,9 +339,10 @@ pub fn classify_context(b: &DateBuckets<'_>, now_utc: DateTime<Utc>) -> DateCont
 pub fn build_facts(
     ctx: &DateContext,
     b: &DateBuckets<'_>,
-    date: NaiveDate,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    date: Date,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> DateAnomalies {
     DateAnomalies {
         date,
@@ -348,52 +351,69 @@ pub fn build_facts(
             .day
             .open
             .last()
-            .map(|o| render::local_time(o.start.at_utc)),
-        orphaned_end_times: orphan_times(&ctx.day),
-        stale_open_start: stale_fact(&ctx.day, date, today),
+            .map(|o| render::local_time(o.start.at_utc, tz)),
+        orphaned_end_times: orphan_times(&ctx.day, tz),
+        stale_open_start: stale_fact(&ctx.day, date, today, tz),
         refused_join_with_previous: refused_neighbor(
             &ctx.prev_raw,
             &ctx.day_raw,
             b.day,
-            date.pred_opt(),
+            date.yesterday().ok(),
         ),
         refused_join_with_next: refused_neighbor(
             &ctx.day_raw,
             &ctx.next_raw,
             b.next,
-            date.succ_opt(),
+            date.tomorrow().ok(),
         ),
-        overlaps: overlap_pairs(date_spans(ctx, date, today, now_utc)),
-        latest_open_next: latest_open_next(ctx, b),
+        overlaps: overlap_pairs(date_spans(ctx, date, today, now_utc, tz)),
+        latest_open_next: latest_open_next(ctx, b, tz),
     }
 }
 
 /// N after the latest open start (§3.2.2).
-fn latest_open_next(ctx: &DateContext, b: &DateBuckets<'_>) -> Option<NaiveTime> {
+fn latest_open_next(ctx: &DateContext, b: &DateBuckets<'_>, tz: &TimeZone) -> Option<Time> {
     let open = ctx.day.open.last()?;
-    render::next_punch_after(b.day, &open.start)
+    render::next_punch_after(b.day, &open.start, tz)
 }
 
-/// Local midnight at the start of `date`, as a UTC instant. A zone whose
-/// midnight falls in a DST gap uses the date's naive midnight read as UTC.
-fn local_midnight(date: NaiveDate) -> DateTime<Utc> {
-    let naive = date.and_time(NaiveTime::MIN);
-    Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map_or_else(|| naive.and_utc(), |t| t.with_timezone(&Utc))
+/// The first real instant of `date` in `tz`. A midnight skipped by a DST
+/// gap starts the day at the gap's end. A repeated midnight starts it at
+/// the first pass.
+fn local_midnight(date: Date, tz: &TimeZone) -> Timestamp {
+    let midnight = date.to_datetime(Time::midnight());
+    let ambiguous = tz.to_ambiguous_timestamp(midnight);
+    match ambiguous.offset() {
+        AmbiguousOffset::Gap { after, .. } => gap_end(tz, midnight, after),
+        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => ambiguous
+            .earlier()
+            .expect("midnight of a date up to today's is a valid instant"),
+    }
 }
 
-fn day_end(date: NaiveDate) -> DateTime<Utc> {
-    local_midnight(date.succ_opt().unwrap_or(date))
+/// The transition that ends the gap holding `midnight`. Reading `midnight`
+/// at the post-gap offset lands before the transition, so the next
+/// transition is the gap's end.
+fn gap_end(tz: &TimeZone, midnight: DateTime, after: Offset) -> Timestamp {
+    let before_gap = after
+        .to_timestamp(midnight)
+        .expect("a gap's midnight is a valid instant");
+    tz.following(before_gap)
+        .next()
+        .expect("a gap ends at a transition")
+        .timestamp()
+}
+
+fn day_end(date: Date, tz: &TimeZone) -> Timestamp {
+    local_midnight(date.tomorrow().unwrap_or(date), tz)
 }
 
 /// A completed stint's part on `date`. Only a spliced stint ends on a later
 /// date. Its bounds stop at the date's end and its label keeps the real end.
-fn closed_span(stint: &Stint, date: NaiveDate) -> StintSpan {
+fn closed_span(stint: &Stint, date: Date, tz: &TimeZone) -> StintSpan {
     let (start, full_end) = (stint.start.at_utc, stint.end.at_utc);
     let end = if stint.end.date > date {
-        day_end(date)
+        day_end(date, tz)
     } else {
         full_end
     };
@@ -408,12 +428,7 @@ fn closed_span(stint: &Stint, date: NaiveDate) -> StintSpan {
 
 /// Today's most recent open stint, up to now. Past dates and a start at or
 /// after now give nothing (a zero-minute stint is never flagged).
-fn live_span(
-    ctx: &DateContext,
-    date: NaiveDate,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
-) -> Option<StintSpan> {
+fn live_span(ctx: &DateContext, date: Date, today: Date, now_utc: Timestamp) -> Option<StintSpan> {
     if date != today {
         return None;
     }
@@ -427,15 +442,16 @@ fn live_span(
 /// local midnight.
 fn date_spans(
     ctx: &DateContext,
-    date: NaiveDate,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    date: Date,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> Vec<StintSpan> {
     let mut spans: Vec<StintSpan> = ctx
         .day
         .completed
         .iter()
-        .map(|s| closed_span(s, date))
+        .map(|s| closed_span(s, date, tz))
         .collect();
     spans.extend(live_span(ctx, date, today, now_utc));
     spans
@@ -444,24 +460,25 @@ fn date_spans(
 /// `classify_context` then `build_facts`.
 pub fn date_facts(
     b: &DateBuckets<'_>,
-    date: NaiveDate,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    date: Date,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> DateAnomalies {
     let ctx = classify_context(b, now_utc);
-    build_facts(&ctx, b, date, today, now_utc)
+    build_facts(&ctx, b, date, today, now_utc, tz)
 }
 
-fn orphan_times(day: &DayStints) -> Vec<NaiveTime> {
+fn orphan_times(day: &DayStints, tz: &TimeZone) -> Vec<Time> {
     day.orphaned_ends
         .iter()
-        .map(|o| render::local_time(o.punch.at_utc))
+        .map(|o| render::local_time(o.punch.at_utc, tz))
         .collect()
 }
 
-fn stale_fact(day: &DayStints, date: NaiveDate, today: NaiveDate) -> Option<StaleOpenStart> {
+fn stale_fact(day: &DayStints, date: Date, today: Date, tz: &TimeZone) -> Option<StaleOpenStart> {
     stint::stale_open_start(day, date, today).map(|s| StaleOpenStart {
-        time: render::local_time(s.at),
+        time: render::local_time(s.at, tz),
         age_days: s.age_days,
     })
 }
@@ -474,8 +491,8 @@ fn refused_neighbor(
     earlier: &DayStints,
     later: &DayStints,
     later_punches: &[Punch],
-    neighbor: Option<NaiveDate>,
-) -> Option<NaiveDate> {
+    neighbor: Option<Date>,
+) -> Option<Date> {
     stint::is_refused_join(earlier, later, later_punches)
         .then_some(neighbor)
         .flatten()
@@ -485,43 +502,41 @@ fn refused_neighbor(
 mod tests {
     use super::*;
     use crate::storage::{PunchKind, punch_from_local};
-    use chrono::{Local, TimeZone};
+    use crate::test_support::ts;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).expect("test fixture is a real time")
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).expect("test fixture is a real time")
     }
 
-    fn punch(id: i64, kind: PunchKind, date: NaiveDate, h: u32, m: u32) -> Punch {
-        punch_from_local(id, kind, date, t(h, m), &Local).expect("test punch is a real local time")
+    fn punch(id: i64, kind: PunchKind, date: Date, h: u32, m: u32) -> Punch {
+        punch_from_local(id, kind, date, t(h, m), &TimeZone::UTC)
+            .expect("test punch is a real local time")
     }
 
-    fn start(id: i64, date: NaiveDate, h: u32, m: u32) -> Punch {
+    fn start(id: i64, date: Date, h: u32, m: u32) -> Punch {
         punch(id, PunchKind::Start, date, h, m)
     }
 
-    fn end(id: i64, date: NaiveDate, h: u32, m: u32) -> Punch {
+    fn end(id: i64, date: Date, h: u32, m: u32) -> Punch {
         punch(id, PunchKind::End, date, h, m)
     }
 
     /// Thu 2026-02-12 18:00 local.
-    fn now() -> DateTime<Utc> {
-        Local
-            .from_local_datetime(&d(2026, 2, 12).and_hms_opt(18, 0, 0).unwrap())
-            .unwrap()
-            .with_timezone(&Utc)
+    fn now() -> Timestamp {
+        ts(2026, 2, 12, 18, 0, 0)
     }
 
-    fn today() -> NaiveDate {
+    fn today() -> Date {
         d(2026, 2, 12)
     }
 
-    fn facts(prev: &[Punch], day: &[Punch], next: &[Punch], date: NaiveDate) -> DateAnomalies {
+    fn facts(prev: &[Punch], day: &[Punch], next: &[Punch], date: Date) -> DateAnomalies {
         let b = DateBuckets { prev, day, next };
-        date_facts(&b, date, today(), now())
+        date_facts(&b, date, today(), now(), &TimeZone::UTC)
     }
 
     // ---- rendering (moved from render.rs, text unchanged) ----
@@ -534,7 +549,7 @@ mod tests {
             ..DateAnomalies::none(d(2026, 9, 21))
         };
         assert_eq!(
-            a.detail_lines(),
+            a.detail_lines(&TimeZone::UTC),
             vec![
                 "[!] 2 open stints for this date (only one can be open at a time)".to_string(),
                 "    fix: mlm delete punch --date 2026-09-21  (lists punches; rerun with the extra start's number)".to_string(),
@@ -554,7 +569,7 @@ mod tests {
             ..DateAnomalies::none(d(2026, 9, 21))
         };
         assert_eq!(
-            a.detail_lines(),
+            a.detail_lines(&TimeZone::UTC),
             vec![
                 "[!] unclosed start at 09:00, 5 days old (no stop recorded)".to_string(),
                 "    fix: mlm stop HH:MM --date 2026-09-21  (a time after 09:00)".to_string(),
@@ -570,7 +585,7 @@ mod tests {
             ..DateAnomalies::none(d(2026, 9, 21))
         };
         assert_eq!(
-            a.detail_lines(),
+            a.detail_lines(&TimeZone::UTC),
             vec![
                 "[!] orphaned end at 18:00 (no matching start)".to_string(),
                 "    fix: mlm start HH:MM --date 2026-09-21  (a time before 18:00)".to_string(),
@@ -586,7 +601,7 @@ mod tests {
             ..DateAnomalies::none(d(2026, 9, 21))
         };
         assert_eq!(
-            a.detail_lines()[1..3],
+            a.detail_lines(&TimeZone::UTC)[1..3],
             orphan_hint_lines(d(2026, 9, 21), t(18, 0))
         );
     }
@@ -598,7 +613,7 @@ mod tests {
             ..DateAnomalies::none(d(2026, 9, 22))
         };
         assert_eq!(
-            a.detail_lines(),
+            a.detail_lines(&TimeZone::UTC),
             vec![
                 "[!] not joined to Mon 2026-09-21 across midnight (a join needs exactly one open start on Mon 2026-09-21 and exactly one unmatched end, as Tue 2026-09-22's first punch)".to_string(),
             ]
@@ -612,7 +627,7 @@ mod tests {
             ..DateAnomalies::none(d(2026, 9, 21))
         };
         assert_eq!(
-            a.detail_lines(),
+            a.detail_lines(&TimeZone::UTC),
             vec![
                 "[!] not joined to Tue 2026-09-22 across midnight (a join needs exactly one open start on Mon 2026-09-21 and exactly one unmatched end, as Tue 2026-09-22's first punch)".to_string(),
             ]
@@ -638,7 +653,7 @@ mod tests {
             overlaps: Vec::new(),
             latest_open_next: None,
         };
-        let lines = a.detail_lines();
+        let lines = a.detail_lines(&TimeZone::UTC);
         assert_eq!(lines.len(), 3 + 3 + 3 + 3 + 1 + 1);
         assert!(lines[0].starts_with("[!] 2 open stints"));
         assert!(lines[3].starts_with("[!] unclosed start at 09:00"));
@@ -666,7 +681,7 @@ mod tests {
             },
         ];
         for a in fixtures {
-            for line in a.detail_lines() {
+            for line in a.detail_lines(&TimeZone::UTC) {
                 assert!(!line.contains("(unmatched starts)"), "{line}");
             }
         }
@@ -679,7 +694,7 @@ mod tests {
         let a = DateAnomalies::none(d(2026, 2, 12));
         assert_eq!(a.date, d(2026, 2, 12));
         assert!(!a.has_any());
-        assert!(a.detail_lines().is_empty());
+        assert!(a.detail_lines(&TimeZone::UTC).is_empty());
         assert_eq!(a.row_marker(), "");
     }
 
@@ -701,7 +716,7 @@ mod tests {
         assert_eq!(a.open_stint_count, 2);
         assert_eq!(a.latest_open_start, Some(t(14, 0)));
         assert_eq!(a.stale_open_start, None);
-        assert!(a.detail_lines()[0].starts_with("[!] 2 open stints"));
+        assert!(a.detail_lines(&TimeZone::UTC)[0].starts_with("[!] 2 open stints"));
     }
 
     #[test]
@@ -746,7 +761,7 @@ mod tests {
         let day = [end(1, today(), 18, 0)];
         let a = facts(&[], &day, &[], today());
         assert_eq!(a.orphaned_end_times, vec![t(18, 0)]);
-        assert!(a.detail_lines()[0].starts_with("[!] orphaned end at 18:00"));
+        assert!(a.detail_lines(&TimeZone::UTC)[0].starts_with("[!] orphaned end at 18:00"));
     }
 
     #[test]
@@ -825,7 +840,11 @@ mod tests {
             DateAnomalies::none(today()),
         ];
         for a in cases {
-            assert_eq!(a.has_any(), !a.detail_lines().is_empty(), "{a:?}");
+            assert_eq!(
+                a.has_any(),
+                !a.detail_lines(&TimeZone::UTC).is_empty(),
+                "{a:?}"
+            );
             assert_eq!(a.row_marker().is_empty(), !a.has_any(), "{a:?}");
         }
     }
@@ -840,8 +859,8 @@ mod tests {
         };
         let ctx = classify_context(&b, now());
         assert_eq!(
-            build_facts(&ctx, &b, today(), today(), now()),
-            date_facts(&b, today(), today(), now())
+            build_facts(&ctx, &b, today(), today(), now(), &TimeZone::UTC),
+            date_facts(&b, today(), today(), now(), &TimeZone::UTC)
         );
     }
 }
@@ -850,36 +869,40 @@ mod tests {
 mod overlap_tests {
     use super::*;
     use crate::storage::{PunchKind, punch_from_local};
+    use crate::test_support::{
+        FOLD_AT_MIDNIGHT_RULE, GAP_AT_MIDNIGHT_RULE, GAP_BEFORE_MIDNIGHT_RULE, ts, zone,
+    };
+    use jiff::civil;
 
-    fn past() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 2, 1).unwrap()
+    fn past() -> Date {
+        civil::date(2026, 2, 1)
     }
 
-    fn today() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 2, 12).unwrap()
+    fn today() -> Date {
+        civil::date(2026, 2, 12)
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).unwrap()
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).unwrap()
     }
 
-    fn pk(id: i64, kind: PunchKind, date: NaiveDate, h: u32, m: u32) -> Punch {
-        punch_from_local(id, kind, date, t(h, m), &Local).unwrap()
+    fn pk(id: i64, kind: PunchKind, date: Date, h: u32, m: u32) -> Punch {
+        punch_from_local(id, kind, date, t(h, m), &TimeZone::UTC).unwrap()
     }
 
-    fn st(id: i64, date: NaiveDate, h: u32, m: u32) -> Punch {
+    fn st(id: i64, date: Date, h: u32, m: u32) -> Punch {
         pk(id, PunchKind::Start, date, h, m)
     }
 
-    fn en(id: i64, date: NaiveDate, h: u32, m: u32) -> Punch {
+    fn en(id: i64, date: Date, h: u32, m: u32) -> Punch {
         pk(id, PunchKind::End, date, h, m)
     }
 
-    fn at(date: NaiveDate, h: u32, m: u32) -> DateTime<Utc> {
+    fn at(date: Date, h: u32, m: u32) -> Timestamp {
         st(0, date, h, m).at_utc
     }
 
-    fn now_at(date: NaiveDate, h: u32, m: u32) -> DateTime<Utc> {
+    fn now_at(date: Date, h: u32, m: u32) -> Timestamp {
         at(date, h, m)
     }
 
@@ -893,7 +916,7 @@ mod overlap_tests {
         }
     }
 
-    fn starts(pairs: &[OverlapPair]) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
+    fn starts(pairs: &[OverlapPair]) -> Vec<(Timestamp, Timestamp)> {
         pairs
             .iter()
             .map(|p| (p.first.start, p.second.start))
@@ -904,11 +927,11 @@ mod overlap_tests {
         prev: &[Punch],
         day: &[Punch],
         next: &[Punch],
-        date: NaiveDate,
-        now: DateTime<Utc>,
+        date: Date,
+        now: Timestamp,
     ) -> DateAnomalies {
         let b = DateBuckets { prev, day, next };
-        date_facts(&b, date, today(), now)
+        date_facts(&b, date, today(), now, &TimeZone::UTC)
     }
 
     fn past_facts(day: &[Punch]) -> DateAnomalies {
@@ -1005,8 +1028,8 @@ mod overlap_tests {
         let a = facts_on(&[], &day, &[], d, now_at(d, 12, 0));
         assert_eq!(a.overlaps.len(), 1);
         assert!(a.overlaps[0].first.open);
-        assert_eq!(a.overlaps[0].first.label(), "09:00-now");
-        assert_eq!(a.overlaps[0].second.label(), "10:00-11:00");
+        assert_eq!(a.overlaps[0].first.label(&TimeZone::UTC), "09:00-now");
+        assert_eq!(a.overlaps[0].second.label(&TimeZone::UTC), "10:00-11:00");
     }
 
     #[test]
@@ -1051,20 +1074,20 @@ mod overlap_tests {
     #[test]
     fn spliced_stint_start_side_uses_the_part_on_the_date() {
         let d = past();
-        let next_day = d.succ_opt().unwrap();
+        let next_day = d.tomorrow().unwrap();
         let day = [st(1, d, 22, 30), st(2, d, 23, 0), en(3, d, 23, 30)];
         let next = [en(4, next_day, 1, 0)];
         let a = facts_on(&[], &day, &next, d, now_at(today(), 18, 0));
         assert_eq!(a.overlaps.len(), 1);
         let first = a.overlaps[0].first;
-        assert_eq!(first.end, local_midnight(next_day));
-        assert_eq!(first.label(), "22:30-01:00");
+        assert_eq!(first.end, local_midnight(next_day, &TimeZone::UTC));
+        assert_eq!(first.label(&TimeZone::UTC), "22:30-01:00");
     }
 
     #[test]
     fn spliced_stint_adds_nothing_on_the_receiving_date() {
         let d = past();
-        let next_day = d.succ_opt().unwrap();
+        let next_day = d.tomorrow().unwrap();
         let prev = [st(1, d, 23, 0)];
         let day = [
             en(2, next_day, 1, 0),
@@ -1079,12 +1102,12 @@ mod overlap_tests {
     #[test]
     fn spliced_label_keeps_real_times_in_the_line() {
         let d = past();
-        let next_day = d.succ_opt().unwrap();
+        let next_day = d.tomorrow().unwrap();
         let day = [st(1, d, 23, 30), st(2, d, 23, 40), en(3, d, 23, 50)];
         let next = [en(4, next_day, 0, 45)];
         let a = facts_on(&[], &day, &next, d, now_at(today(), 18, 0));
         assert_eq!(
-            a.detail_lines()[0],
+            a.detail_lines(&TimeZone::UTC)[0],
             "[!] overlapping stints 23:30-00:45 and 23:40-23:50 (the overlap counts twice)"
         );
     }
@@ -1104,7 +1127,7 @@ mod overlap_tests {
     #[test]
     fn overlap_lines_text() {
         assert_eq!(
-            nested_fixture().detail_lines(),
+            nested_fixture().detail_lines(&TimeZone::UTC),
             vec![
                 "[!] overlapping stints 09:00-12:00 and 10:00-11:00 (the overlap counts twice)"
                     .to_string(),
@@ -1125,7 +1148,7 @@ mod overlap_tests {
             en(5, d, 11, 30),
             en(6, d, 12, 0),
         ]);
-        let lines = a.detail_lines();
+        let lines = a.detail_lines(&TimeZone::UTC);
         assert_eq!(lines.len(), 6);
         for chunk in lines.chunks(2) {
             assert!(chunk[0].starts_with("[!] overlapping stints"));
@@ -1145,12 +1168,12 @@ mod overlap_tests {
                 time: t(9, 0),
                 age_days: 5,
             }),
-            refused_join_with_previous: Some(past().pred_opt().unwrap()),
-            refused_join_with_next: Some(past().succ_opt().unwrap()),
+            refused_join_with_previous: Some(past().yesterday().unwrap()),
+            refused_join_with_next: Some(past().tomorrow().unwrap()),
             overlaps: vec![pair],
             latest_open_next: None,
         };
-        let lines = a.detail_lines();
+        let lines = a.detail_lines(&TimeZone::UTC);
         let heads: Vec<&str> = lines
             .iter()
             .filter(|l| l.starts_with("[!]"))
@@ -1194,14 +1217,18 @@ mod overlap_tests {
             past_facts(&[st(1, d, 9, 0), st(2, d, 10, 0), en(3, d, 11, 0)]),
         ];
         for a in cases {
-            assert_eq!(a.has_any(), !a.detail_lines().is_empty(), "{a:?}");
+            assert_eq!(
+                a.has_any(),
+                !a.detail_lines(&TimeZone::UTC).is_empty(),
+                "{a:?}"
+            );
         }
     }
 
     // ---- clean-pair stop hints ----
 
     fn fix_line(a: &DateAnomalies) -> String {
-        a.detail_lines()
+        a.detail_lines(&TimeZone::UTC)
             .into_iter()
             .find(|l| l.contains("mlm stop HH:MM"))
             .expect("a stop hint line")
@@ -1329,5 +1356,79 @@ mod overlap_tests {
     fn a_stop_after_the_window_creates_the_overlap() {
         let a = with_end(e7_fixture(), 16, 0);
         assert_eq!(a.overlaps.len(), 1);
+    }
+
+    // ---- §3.3: the start of a day --------------------------------------
+
+    #[test]
+    fn local_midnight_in_a_midnight_gap_is_the_gaps_end() {
+        let z = zone(GAP_AT_MIDNIGHT_RULE);
+        assert_eq!(
+            local_midnight(civil::date(2026, 3, 29), &z),
+            ts(2026, 3, 29, 5, 0, 0)
+        );
+        assert_eq!(
+            local_midnight(civil::date(2026, 3, 28), &z),
+            ts(2026, 3, 28, 5, 0, 0)
+        );
+    }
+
+    #[test]
+    fn local_midnight_when_the_gap_starts_before_midnight() {
+        let z = zone(GAP_BEFORE_MIDNIGHT_RULE);
+        assert_eq!(
+            local_midnight(civil::date(2026, 3, 29), &z),
+            ts(2026, 3, 29, 4, 30, 0)
+        );
+    }
+
+    #[test]
+    fn local_midnight_in_a_repeated_midnight_is_the_first_pass() {
+        let z = zone(FOLD_AT_MIDNIGHT_RULE);
+        assert_eq!(
+            local_midnight(civil::date(2026, 10, 25), &z),
+            ts(2026, 10, 25, 4, 0, 0)
+        );
+    }
+
+    #[test]
+    fn local_midnight_in_utc_is_the_instant() {
+        assert_eq!(
+            local_midnight(civil::date(2026, 3, 29), &TimeZone::UTC),
+            ts(2026, 3, 29, 0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn day_end_uses_the_next_days_start() {
+        let z = zone(GAP_AT_MIDNIGHT_RULE);
+        assert_eq!(
+            day_end(civil::date(2026, 3, 28), &z),
+            local_midnight(civil::date(2026, 3, 29), &z)
+        );
+    }
+
+    #[test]
+    fn overlap_detected_across_a_midnight_gap() {
+        let z = zone(GAP_AT_MIDNIGHT_RULE);
+        let p = |id, kind, date, h, m| punch_from_local(id, kind, date, t(h, m), &z).unwrap();
+        let d28 = civil::date(2026, 3, 28);
+        let d29 = civil::date(2026, 3, 29);
+        let day = [
+            p(1, PunchKind::Start, d28, 22, 0),
+            p(2, PunchKind::Start, d28, 23, 30),
+            p(3, PunchKind::End, d28, 23, 45),
+        ];
+        let next = [p(4, PunchKind::End, d29, 1, 30)];
+        let b = DateBuckets {
+            prev: &[],
+            day: &day,
+            next: &next,
+        };
+        let facts = date_facts(&b, d28, d29, ts(2026, 3, 29, 12, 0, 0), &z);
+        assert_eq!(facts.overlaps.len(), 1, "{facts:?}");
+        let pair = facts.overlaps[0];
+        assert_eq!(pair.first.label(&z), "22:00-01:30");
+        assert_eq!(pair.second.label(&z), "23:30-23:45");
     }
 }

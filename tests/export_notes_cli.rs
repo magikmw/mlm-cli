@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use chrono::{Datelike, Days, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 use mlm::date::{WeekId, format_date};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -18,6 +20,7 @@ fn mlm(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .env_remove("RUST_LOG")
         .output()
         .expect("failed to run mlm binary")
@@ -49,7 +52,7 @@ fn seed_note(db: &Path, date: &str, body: &str, created_at_utc: &str) {
 }
 
 /// Seed one note on `date`, created at noon UTC of that date.
-fn seed_on(db: &Path, date: NaiveDate, body: &str) {
+fn seed_on(db: &Path, date: Date, body: &str) {
     let day = format_date(date);
     seed_note(db, &day, body, &format!("{day}T12:00:00Z"));
 }
@@ -78,16 +81,20 @@ fn usage_error(db: &Path, args: &[&str]) -> String {
     stderr(&o)
 }
 
-fn line(date: NaiveDate, body: &str) -> String {
+fn line(date: Date, body: &str) -> String {
     format!("{}  {body}\n", format_date(date))
 }
 
+fn utc_today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
+}
+
 /// Run `f(today)` until a run starts and ends on the same UTC date.
-fn on_stable_today(f: impl Fn(NaiveDate)) {
+fn on_stable_today(f: impl Fn(Date)) {
     loop {
-        let today = Utc::now().date_naive();
+        let today = utc_today();
         f(today);
-        if Utc::now().date_naive() == today {
+        if utc_today() == today {
             return;
         }
     }
@@ -161,13 +168,13 @@ fn seeded_months() -> (TempDir, PathBuf) {
 
 /// Seeds the current week's edges and both neighbours on a fresh DB.
 /// Returns the DB and the expected output for the current week.
-fn seeded_current_week(today: NaiveDate) -> (TempDir, PathBuf, String) {
+fn seeded_current_week(today: Date) -> (TempDir, PathBuf, String) {
     let (dir, db) = fresh();
     let (mon, sun) = WeekId::current(today).span();
-    seed_on(&db, mon - Days::new(1), "before");
+    seed_on(&db, mon - Span::new().days(1), "before");
     seed_on(&db, mon, "first");
     seed_on(&db, sun, "last");
-    seed_on(&db, sun + Days::new(1), "after");
+    seed_on(&db, sun + Span::new().days(1), "after");
     let want = line(mon, "first") + &line(sun, "last");
     (dir, db, want)
 }
@@ -235,8 +242,8 @@ fn lines_run_by_date_then_insertion_order() {
 fn minus_one_date_is_yesterday() {
     on_stable_today(|today| {
         let (_d, db) = fresh();
-        let yesterday = today - Days::new(1);
-        seed_on(&db, today - Days::new(2), "two days ago");
+        let yesterday = today - Span::new().days(1);
+        seed_on(&db, today - Span::new().days(2), "two days ago");
         seed_on(&db, yesterday, "yesterday");
         seed_on(&db, today, "today");
         assert_eq!(
@@ -250,21 +257,21 @@ fn minus_one_date_is_yesterday() {
 fn minus_one_week_and_month_are_last_week_and_month() {
     on_stable_today(|today| {
         let (_d, db) = fresh();
-        let (mon, sun) = WeekId::current(today - Days::new(7)).span();
-        seed_on(&db, mon - Days::new(1), "before");
+        let (mon, sun) = WeekId::current(today - Span::new().days(7)).span();
+        seed_on(&db, mon - Span::new().days(1), "before");
         seed_on(&db, mon, "first");
         seed_on(&db, sun, "last");
-        seed_on(&db, sun + Days::new(1), "after");
+        seed_on(&db, sun + Span::new().days(1), "after");
         assert_eq!(
             ok_stdout(&db, &["export", "notes", "-w", "-1"]),
             line(mon, "first") + &line(sun, "last")
         );
 
         let (_d, db) = fresh();
-        let this_first = today.with_day(1).unwrap();
-        let last = this_first - Days::new(1);
-        let first = last.with_day(1).unwrap();
-        seed_on(&db, first - Days::new(1), "before");
+        let this_first = today.first_of_month();
+        let last = this_first - Span::new().days(1);
+        let first = last.first_of_month();
+        seed_on(&db, first - Span::new().days(1), "before");
         seed_on(&db, first, "first");
         seed_on(&db, last, "last");
         seed_on(&db, this_first, "after");
@@ -290,15 +297,15 @@ fn bare_week_uses_the_current_iso_year() {
 fn bare_month_uses_the_current_calendar_year() {
     on_stable_today(|today| {
         let (_d, db) = fresh();
-        let first = today.with_day(1).unwrap();
+        let first = today.first_of_month();
         let next_first = if today.month() == 12 {
-            NaiveDate::from_ymd_opt(today.year() + 1, 1, 1)
+            Date::new(today.year() + 1, 1, 1)
         } else {
-            NaiveDate::from_ymd_opt(today.year(), today.month() + 1, 1)
+            Date::new(today.year(), today.month() + 1, 1)
         }
         .unwrap();
-        let last = next_first - Days::new(1);
-        seed_on(&db, first - Days::new(1), "before");
+        let last = next_first - Span::new().days(1);
+        seed_on(&db, first - Span::new().days(1), "before");
         seed_on(&db, first, "first");
         seed_on(&db, last, "last");
         seed_on(&db, next_first, "after");

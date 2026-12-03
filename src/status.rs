@@ -29,7 +29,9 @@
 
 use std::io::Write;
 
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, NaiveTime, Utc};
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 use rusqlite::Connection;
 
 use crate::anomalies::{self, DateAnomalies};
@@ -60,14 +62,14 @@ pub enum EodDay {
     /// ` (tomorrow)`.
     Tomorrow,
     /// 2-6 days later: ` (<weekday abbrev>)`.
-    Weekday(NaiveDate),
+    Weekday(Date),
     /// 7+ days later: ` (<weekday abbrev> <YYYY-MM-DD>)`.
-    Dated(NaiveDate),
+    Dated(Date),
 }
 
 impl EodDay {
-    fn classify(today: NaiveDate, lands: NaiveDate) -> Self {
-        match (lands - today).num_days() {
+    fn classify(today: Date, lands: Date) -> Self {
+        match i64::from((lands - today).get_days()) {
             i64::MIN..=0 => Self::Today,
             1 => Self::Tomorrow,
             2..=6 => Self::Weekday(lands),
@@ -96,7 +98,7 @@ pub enum EodState {
     /// start plus `required - (fulfillment without the running stint's live
     /// minutes)`, which equals now plus the gap. The `EodDay` says which day
     /// it lands on and drives the suffix (SPEC §7.1).
-    At(NaiveTime, EodDay),
+    At(Time, EodDay),
     /// `done for today` — quota already met or exceeded (gap <= 0).
     TargetAlreadyMet,
 }
@@ -104,7 +106,7 @@ pub enum EodState {
 /// A stint line's end (§7.1: `HH:MM-HH:MM` or `HH:MM-now`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StintEnd {
-    At(NaiveTime),
+    At(Time),
     Now,
 }
 
@@ -128,7 +130,7 @@ pub enum OpenStintAge {
 /// One rendered stint row's data (§7.1/§7.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StintLine {
-    pub start: NaiveTime,
+    pub start: Time,
     pub end: StintEnd,
     pub duration_minutes: i64,
     /// True for a completed stint whose `start.date != end.date`
@@ -144,7 +146,7 @@ pub struct StintLine {
 /// which stays sorted and day-total-only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OvernightLine {
-    pub start: NaiveTime,
+    pub start: Time,
     pub duration_minutes: i64,
 }
 
@@ -217,9 +219,11 @@ fn day_total_line(view: &StatusView) -> String {
         }
     }
     match &view.eod {
-        Some(EodState::At(t, day)) => {
-            s.push_str(&format!(", est. EOD {}{}", t.format("%H:%M"), day.suffix()))
-        }
+        Some(EodState::At(t, day)) => s.push_str(&format!(
+            ", est. EOD {}{}",
+            t.strftime("%H:%M"),
+            day.suffix()
+        )),
         Some(EodState::TargetAlreadyMet) => s.push_str(", done for today"),
         None => {}
     }
@@ -229,11 +233,11 @@ fn day_total_line(view: &StatusView) -> String {
 /// §3.7: `"  " + pad(range, 11) + "  (" + duration [+ ", ongoing"] + ")"`.
 fn stint_line(line: &StintLine) -> String {
     let range = match line.end {
-        StintEnd::At(end) => format!("{}-{}", line.start.format("%H:%M"), end.format("%H:%M")),
+        StintEnd::At(end) => format!("{}-{}", line.start.strftime("%H:%M"), end.strftime("%H:%M")),
         StintEnd::Now if line.open_stint_age == Some(OpenStintAge::TwoOrMoreDaysBack) => {
-            format!("{}-?", line.start.format("%H:%M"))
+            format!("{}-?", line.start.strftime("%H:%M"))
         }
-        StintEnd::Now => format!("{}-now", line.start.format("%H:%M")),
+        StintEnd::Now => format!("{}-now", line.start.strftime("%H:%M")),
     };
     match (line.end, line.open_stint_age) {
         (StintEnd::At(_), _) => {
@@ -272,7 +276,7 @@ fn stint_line(line: &StintLine) -> String {
 fn overnight_line(o: &OvernightLine) -> String {
     format!(
         "  {:<11}  ({} so far, started yesterday, not counted until stopped)",
-        format!("{}-now", o.start.format("%H:%M")),
+        format!("{}-now", o.start.strftime("%H:%M")),
         format_minutes(o.duration_minutes)
     )
 }
@@ -326,7 +330,7 @@ pub fn render(view: &StatusView) -> String {
 /// The single call site for `render::status_week_line`. It takes the
 /// whole `WeekAccounting` by reference so the fulfillment/target/owed
 /// fields can never be transposed by a typo at a call site.
-fn week_line(acct: &WeekAccounting, today: NaiveDate) -> String {
+fn week_line(acct: &WeekAccounting, today: Date) -> String {
     render::status_week_line(acct, today)
 }
 
@@ -334,12 +338,16 @@ fn week_line(acct: &WeekAccounting, today: NaiveDate) -> String {
 /// (SPEC §7.1). A stable sort preserves
 /// each side's own relative order (completed by end instant, open by
 /// start instant) for the rare tie at an identical start time.
-fn build_stint_lines(day: &DayStints, open_stint_age: OpenStintAge) -> Vec<StintLine> {
+fn build_stint_lines(
+    day: &DayStints,
+    open_stint_age: OpenStintAge,
+    tz: &TimeZone,
+) -> Vec<StintLine> {
     let mut rows: Vec<StintLine> = Vec::new();
     for s in &day.completed {
         rows.push(StintLine {
-            start: local_time(s.start.at_utc),
-            end: StintEnd::At(local_time(s.end.at_utc)),
+            start: local_time(s.start.at_utc, tz),
+            end: StintEnd::At(local_time(s.end.at_utc, tz)),
             duration_minutes: s.minutes,
             spans_to_next_day: s.start.date != s.end.date,
             open_stint_age: None,
@@ -347,7 +355,7 @@ fn build_stint_lines(day: &DayStints, open_stint_age: OpenStintAge) -> Vec<Stint
     }
     for o in &day.open {
         rows.push(StintLine {
-            start: local_time(o.start.at_utc),
+            start: local_time(o.start.at_utc, tz),
             end: StintEnd::Now,
             duration_minutes: o.minutes_so_far,
             spans_to_next_day: false,
@@ -362,15 +370,23 @@ fn build_stint_lines(day: &DayStints, open_stint_age: OpenStintAge) -> Vec<Stint
 /// gap and decides the branch. `base_gap` is the same gap without live
 /// (`required - fulfillment` before the running stint) and is added to the
 /// open start, so the instant does not move while the stint runs.
-fn est_eod(open: &stint::OpenStint, base_gap: i64, gap_minutes: i64, today: NaiveDate) -> EodState {
+fn est_eod(
+    open: &stint::OpenStint,
+    base_gap: i64,
+    gap_minutes: i64,
+    today: Date,
+    tz: &TimeZone,
+) -> EodState {
     if gap_minutes <= 0 {
         return EodState::TargetAlreadyMet;
     }
-    let eod_datetime = open.start.at_utc.with_timezone(&Local) + ChronoDuration::minutes(base_gap);
-    EodState::At(
-        eod_datetime.time(),
-        EodDay::classify(today, eod_datetime.date_naive()),
-    )
+    let eod = tz.to_datetime(
+        open.start
+            .at_utc
+            .checked_add(SignedDuration::from_mins(base_gap))
+            .expect("a stored instant plus the remaining gap is a valid instant"),
+    );
+    EodState::At(eod.time(), EodDay::classify(today, eod.date()))
 }
 
 /// The `est. EOD` state for today's open stint, if any. `acct` already
@@ -379,19 +395,20 @@ fn today_eod(
     acct: &WeekAccounting,
     day: &DayStints,
     live: i64,
-    today: NaiveDate,
+    today: Date,
+    tz: &TimeZone,
 ) -> Option<EodState> {
     let (_, gap_minutes) = week::required_and_gap(acct, today);
     day.open
         .last()
-        .map(|o| est_eod(o, gap_minutes + live, gap_minutes, today))
+        .map(|o| est_eod(o, gap_minutes + live, gap_minutes, today, tz))
 }
 
 /// §4's three-way age of `target_date` relative to `today`.
-fn open_stint_age_for(target_date: NaiveDate, today: NaiveDate) -> OpenStintAge {
+fn open_stint_age_for(target_date: Date, today: Date) -> OpenStintAge {
     if target_date == today {
         OpenStintAge::Today
-    } else if target_date == today - ChronoDuration::days(1) {
+    } else if today.yesterday().ok() == Some(target_date) {
         OpenStintAge::Yesterday
     } else {
         OpenStintAge::TwoOrMoreDaysBack
@@ -403,10 +420,14 @@ fn open_stint_age_for(target_date: NaiveDate, today: NaiveDate) -> OpenStintAge 
 fn receiving_suffix(
     ctx: &anomalies::DateContext,
     day_punches: &[storage::Punch],
+    tz: &TimeZone,
 ) -> Option<String> {
     stint::splice_candidate(ctx.prev_raw.open.len(), &ctx.day_raw, day_punches).then(|| {
-        let at = local_time(ctx.day_raw.orphaned_ends[0].punch.at_utc);
-        format!("  ({} continues previous day's stint)", at.format("%H:%M"))
+        let at = local_time(ctx.day_raw.orphaned_ends[0].punch.at_utc, tz);
+        format!(
+            "  ({} continues previous day's stint)",
+            at.strftime("%H:%M")
+        )
     })
 }
 
@@ -416,8 +437,9 @@ fn compose_anomaly_lines(
     facts: &DateAnomalies,
     lookback_lines: Vec<String>,
     marker: Option<&CarryMarker>,
+    tz: &TimeZone,
 ) -> Vec<String> {
-    let mut lines = facts.detail_lines();
+    let mut lines = facts.detail_lines(tz);
     lines.extend(lookback_lines);
     lines.extend(marker.map(render::carry_marker_line));
     lines
@@ -435,13 +457,14 @@ fn future_week_pointer(err: date::DateWeekError) -> anyhow::Error {
 fn overnight_for(
     is_today: bool,
     buckets: &history::PunchBuckets,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> Option<OvernightLine> {
     if !is_today {
         return None;
     }
-    lookback::overnight_stint(buckets, today, now_utc).map(|o| OvernightLine {
+    lookback::overnight_stint(buckets, today, now_utc, tz).map(|o| OvernightLine {
         start: o.start,
         duration_minutes: o.minutes_so_far,
     })
@@ -455,10 +478,11 @@ fn overnight_for(
 /// daily-target/EOD hints only when `target_date` is today.
 pub fn resolve(
     date_arg: Option<&str>,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
     conn: &Connection,
 ) -> anyhow::Result<StatusView> {
-    let today = now.date_naive();
+    let tz = now.time_zone();
+    let today = now.date();
     let target_date = match date_arg {
         None => today,
         Some(s) => date::resolve_future_checked_date(s, today).map_err(future_week_pointer)?,
@@ -466,14 +490,14 @@ pub fn resolve(
     let is_today = target_date == today;
     let open_stint_age = open_stint_age_for(target_date, today);
 
-    let now_utc = now.with_timezone(&Utc);
+    let now_utc = now.timestamp();
     let target_week = WeekId::from_date(target_date);
     let notes = storage::notes_for_date(conn, target_date)?;
     let history = history::load_history(conn, target_week, today, now_utc)?;
     let buckets = history.buckets.trio(target_date);
     let ctx = anomalies::classify_context(&buckets, now_utc);
 
-    let receiving_date_suffix = receiving_suffix(&ctx, buckets.day);
+    let receiving_date_suffix = receiving_suffix(&ctx, buckets.day, tz);
     let live = history.live_minutes;
     let day_total_minutes = ctx.day.completed_minutes() + if is_today { live } else { 0 };
     let has_open_stint = ctx.day.is_ongoing();
@@ -481,23 +505,23 @@ pub fn resolve(
     let acct = history.accounting(target_week);
     let week_line_str = week_line(&acct, today);
 
-    let facts = anomalies::build_facts(&ctx, &buckets, target_date, today, now_utc);
+    let facts = anomalies::build_facts(&ctx, &buckets, target_date, today, now_utc, tz);
     let lookback_lines = if is_today {
-        lookback::today_page_lines(conn, today, now_utc)?
+        lookback::today_page_lines(conn, today, now_utc, tz)?
     } else {
         Vec::new()
     };
-    let marker = carry_scan::carry_marker(&history, target_week, today, now_utc);
-    let anomaly_lines = compose_anomaly_lines(&facts, lookback_lines, marker.as_ref());
+    let marker = carry_scan::carry_marker(&history, target_week, today, now_utc, tz);
+    let anomaly_lines = compose_anomaly_lines(&facts, lookback_lines, marker.as_ref(), tz);
 
     let eod = if is_today {
-        today_eod(&acct, &ctx.day, live, today)
+        today_eod(&acct, &ctx.day, live, today, tz)
     } else {
         None
     };
 
-    let stints = build_stint_lines(&ctx.day, open_stint_age);
-    let overnight = overnight_for(is_today, &history.buckets, today, now_utc);
+    let stints = build_stint_lines(&ctx.day, open_stint_age, tz);
+    let overnight = overnight_for(is_today, &history.buckets, today, now_utc, tz);
     let note_bodies = notes.into_iter().map(|n| n.body).collect();
 
     Ok(StatusView {
@@ -524,7 +548,7 @@ pub fn resolve(
 /// to stderr and exit nonzero (§6.3).
 pub fn run<W: Write>(
     conn: &Connection,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
     date_arg: Option<&str>,
     out: &mut W,
 ) -> anyhow::Result<()> {
@@ -538,20 +562,21 @@ mod tests {
     use super::*;
     use crate::db;
     use crate::storage::PunchKind;
+    use crate::test_support::{ts, zdt_utc};
     use crate::week_target;
     use crate::week_view;
-    use chrono::TimeZone;
+    use jiff::{SignedDuration, Span};
 
     // -----------------------------------------------------------------
     // Fixtures
     // -----------------------------------------------------------------
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).expect("test fixture is a real time")
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).expect("test fixture is a real time")
     }
 
     fn wk(y: i32, w: u32) -> WeekId {
@@ -559,14 +584,12 @@ mod tests {
     }
 
     /// SPEC.md §7.1's "today": Thu 2026-02-12, week 2026-07.
-    fn today() -> NaiveDate {
+    fn today() -> Date {
         d(2026, 2, 12)
     }
 
-    fn now_thu_1800() -> DateTime<Local> {
-        Local
-            .from_local_datetime(&today().and_hms_opt(18, 0, 0).unwrap())
-            .unwrap()
+    fn now_thu_1800() -> ZonedDateTime {
+        zdt_utc(2026, 2, 12, 18, 0, 0)
     }
 
     fn current_week_acct(owed: i64, fulfillment: i64, target: i64) -> WeekAccounting {
@@ -619,12 +642,12 @@ mod tests {
     fn run_writes_the_rendered_view() {
         let conn = test_db();
         let mut out = Vec::new();
-        run(&conn, now_thu_1800(), None, &mut out).unwrap();
-        let expected = render(&resolve(None, now_thu_1800(), &conn).unwrap());
+        run(&conn, &now_thu_1800(), None, &mut out).unwrap();
+        let expected = render(&resolve(None, &now_thu_1800(), &conn).unwrap());
         assert_eq!(String::from_utf8(out).unwrap(), expected);
 
         let mut full: &mut [u8] = &mut [];
-        let err = run(&conn, now_thu_1800(), None, &mut full).unwrap_err();
+        let err = run(&conn, &now_thu_1800(), None, &mut full).unwrap_err();
         assert!(err.downcast_ref::<crate::OutputError>().is_some());
     }
 
@@ -676,7 +699,7 @@ mod tests {
         let mut view = base_view();
         view.has_open_stint = true;
         view.eod = Some(EodState::At(
-            t(18, 0) + ChronoDuration::minutes(480),
+            t(18, 0).wrapping_add(SignedDuration::from_mins(480)),
             EodDay::Today,
         ));
         view.stints = vec![StintLine {
@@ -808,18 +831,13 @@ mod tests {
         let day = stint::classify(
             &[storage::Punch {
                 id: 1,
-                at_utc: today()
-                    .and_hms_opt(9, 0, 0)
-                    .unwrap()
-                    .and_local_timezone(Local)
-                    .unwrap()
-                    .with_timezone(&Utc),
+                at_utc: ts(2026, 2, 12, 9, 0, 0),
                 date: today(),
                 kind: PunchKind::Start,
             }],
-            now_thu_1800().with_timezone(&Utc),
+            now_thu_1800().timestamp(),
         );
-        let rows = build_stint_lines(&day, OpenStintAge::Today);
+        let rows = build_stint_lines(&day, OpenStintAge::Today, &TimeZone::UTC);
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].spans_to_next_day);
     }
@@ -909,13 +927,19 @@ mod tests {
     #[test]
     fn resolve_open_stint_exactly_two_days_back_is_two_or_more_days_back() {
         let conn = test_db();
-        let two_days_back = today() - ChronoDuration::days(2);
-        storage::insert_punch(&conn, PunchKind::Start, two_days_back, t(9, 0), &Local)
-            .expect("insert");
+        let two_days_back = today() - Span::new().days(2);
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            two_days_back,
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
 
         let view = resolve(
-            Some(&two_days_back.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&two_days_back.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -932,18 +956,19 @@ mod tests {
     fn resolve_open_stint_age_buckets_agree_between_view_and_stint_line() {
         let cases = [
             (today(), OpenStintAge::Today),
-            (today() - ChronoDuration::days(1), OpenStintAge::Yesterday),
+            (today() - Span::new().days(1), OpenStintAge::Yesterday),
             (
-                today() - ChronoDuration::days(3),
+                today() - Span::new().days(3),
                 OpenStintAge::TwoOrMoreDaysBack,
             ),
         ];
         for (date, expected) in cases {
             let conn2 = test_db();
-            storage::insert_punch(&conn2, PunchKind::Start, date, t(9, 0), &Local).expect("insert");
+            storage::insert_punch(&conn2, PunchKind::Start, date, t(9, 0), &TimeZone::UTC)
+                .expect("insert");
             let view = resolve(
-                Some(&date.format("%Y-%m-%d").to_string()),
-                now_thu_1800(),
+                Some(&date.strftime("%Y-%m-%d").to_string()),
+                &now_thu_1800(),
                 &conn2,
             )
             .expect("resolve");
@@ -1453,12 +1478,24 @@ mod tests {
     #[test]
     fn resolve_f10_past_date_different_closed_week() {
         let conn = test_db();
-        storage::insert_punch(&conn, PunchKind::Start, d(2026, 1, 5), t(8, 30), &Local)
-            .expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d(2026, 1, 5), t(14, 45), &Local)
-            .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 5),
+            t(8, 30),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 1, 5),
+            t(14, 45),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
 
-        let view = resolve(Some("2026-01-05"), now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(Some("2026-01-05"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.header, "Mon 2026-01-05");
         assert_eq!(view.day_total_minutes, 375);
         assert!(view.eod.is_none());
@@ -1473,12 +1510,24 @@ mod tests {
     #[test]
     fn resolve_f11_is_today_false_but_week_is_current() {
         let conn = test_db();
-        storage::insert_punch(&conn, PunchKind::Start, d(2026, 2, 9), t(9, 0), &Local)
-            .expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d(2026, 2, 9), t(17, 0), &Local)
-            .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 2, 9),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 2, 9),
+            t(17, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
 
-        let view = resolve(Some("2026-02-09"), now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(Some("2026-02-09"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.header, "Mon 2026-02-09");
         assert!(view.eod.is_none());
         assert!(
@@ -1504,12 +1553,24 @@ mod tests {
     fn resolve_current_week_over_required_renders_over_form() {
         let conn = test_db();
         week_target::set_week_target(&conn, &wk(2026, 7), 5).expect("set target"); // tiny target
-        storage::insert_punch(&conn, PunchKind::Start, d(2026, 2, 9), t(8, 0), &Local)
-            .expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d(2026, 2, 9), t(17, 0), &Local)
-            .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 2, 9),
+            t(8, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 2, 9),
+            t(17, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         // required = floor(5 / 5) * 4 = 4 minutes; fulfillment 540.
         assert!(
             view.week_line
@@ -1524,11 +1585,14 @@ mod tests {
     #[test]
     fn resolve_e7_multi_open_and_e8_orphaned_end_via_anomalies_only() {
         let conn = test_db();
-        storage::insert_punch(&conn, PunchKind::Start, today(), t(9, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, today(), t(10, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, today(), t(8, 0), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, today(), t(9, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, today(), t(10, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, today(), t(8, 0), &TimeZone::UTC)
+            .expect("insert");
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.anomaly_lines.len(), 6, "{:?}", view.anomaly_lines);
         assert!(view.anomaly_lines[0].contains("2 open stints"));
         assert!(view.anomaly_lines[3].contains("orphaned end at 08:00"));
@@ -1538,21 +1602,33 @@ mod tests {
     #[test]
     fn resolve_malformed_date_is_a_hard_error() {
         let conn = test_db();
-        assert!(resolve(Some("2026-02-30"), now_thu_1800(), &conn).is_err());
-        assert!(resolve(Some("13/02/2026"), now_thu_1800(), &conn).is_err());
+        assert!(resolve(Some("2026-02-30"), &now_thu_1800(), &conn).is_err());
+        assert!(resolve(Some("13/02/2026"), &now_thu_1800(), &conn).is_err());
     }
 
     #[test]
     fn resolve_shorthand_matches_equivalent_absolute_date() {
         let conn = test_db();
-        storage::insert_punch(&conn, PunchKind::Start, d(2026, 1, 5), t(8, 30), &Local)
-            .expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d(2026, 1, 5), t(14, 45), &Local)
-            .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 5),
+            t(8, 30),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 1, 5),
+            t(14, 45),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
 
         // now_thu_1800() is 2026-02-12; 2026-01-05 is 38 days earlier.
-        let via_absolute = resolve(Some("2026-01-05"), now_thu_1800(), &conn).expect("resolve");
-        let via_shorthand = resolve(Some("-38"), now_thu_1800(), &conn).expect("resolve");
+        let via_absolute = resolve(Some("2026-01-05"), &now_thu_1800(), &conn).expect("resolve");
+        let via_shorthand = resolve(Some("-38"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(via_absolute.header, via_shorthand.header);
         assert_eq!(
             via_absolute.day_total_minutes,
@@ -1567,7 +1643,7 @@ mod tests {
         let conn = test_db();
         // now_thu_1800() is 2026-02-12.
         for future in ["2026-03-01", "2026-02-13"] {
-            let err = resolve(Some(future), now_thu_1800(), &conn).expect_err(future);
+            let err = resolve(Some(future), &now_thu_1800(), &conn).expect_err(future);
             assert_eq!(
                 err.to_string(),
                 format!(
@@ -1576,25 +1652,26 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn status_on_a_year_9999_date_is_a_future_error() {
+        let conn = test_db();
+        let err = resolve(Some("9999-12-31"), &now_thu_1800(), &conn).expect_err("future");
+        assert!(err.to_string().contains("date is in the future"), "{err}");
+    }
 
     #[test]
     fn resolve_todays_date_string_is_accepted() {
         let conn = test_db();
-        let view = resolve(Some("2026-02-12"), now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(Some("2026-02-12"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.header, date::format_date_with_weekday(today()));
     }
 
     #[test]
     fn resolve_note_only_day_has_no_stint_section_but_has_notes() {
         let conn = test_db();
-        storage::insert_note(
-            &conn,
-            today(),
-            "just a note",
-            now_thu_1800().with_timezone(&Utc),
-        )
-        .expect("insert");
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        storage::insert_note(&conn, today(), "just a note", now_thu_1800().timestamp())
+            .expect("insert");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(view.stints.is_empty());
         assert_eq!(view.notes, vec!["just a note".to_string()]);
         let out = render(&view);
@@ -1616,10 +1693,11 @@ mod tests {
         let conn = test_db();
         let d1 = d(2026, 2, 9);
         let d2 = d(2026, 2, 10);
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
 
-        let view = resolve(Some("2026-02-09"), now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(Some("2026-02-09"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.day_total_minutes, 75);
         assert!(view.anomaly_lines.is_empty());
         assert_eq!(view.stints.len(), 1);
@@ -1637,10 +1715,11 @@ mod tests {
         let conn = test_db();
         let d1 = d(2026, 2, 9);
         let d2 = d(2026, 2, 10);
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
 
-        let view = resolve(Some("2026-02-10"), now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(Some("2026-02-10"), &now_thu_1800(), &conn).expect("resolve");
         assert!(
             view.anomaly_lines.is_empty(),
             "the 00:45 orphan is consumed by the splice: {:?}",
@@ -1666,11 +1745,14 @@ mod tests {
     #[test]
     fn resolve_no_splice_has_no_receiving_date_suffix() {
         let conn = test_db();
-        storage::insert_punch(&conn, PunchKind::Start, today(), t(9, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, today(), t(10, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, today(), t(8, 0), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, today(), t(9, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, today(), t(10, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, today(), t(8, 0), &TimeZone::UTC)
+            .expect("insert");
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(view.receiving_date_suffix.is_none());
     }
 
@@ -1685,11 +1767,13 @@ mod tests {
         let conn = test_db();
         let d1 = d(2026, 2, 9);
         let d2 = d(2026, 2, 10);
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(22, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 30), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(22, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 30), &TimeZone::UTC).expect("insert");
 
-        let view_d1 = resolve(Some("2026-02-09"), now_thu_1800(), &conn).expect("resolve");
+        let view_d1 = resolve(Some("2026-02-09"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(
             view_d1.anomaly_lines.len(),
             4,
@@ -1705,7 +1789,7 @@ mod tests {
         );
         assert_eq!(view_d1.day_total_minutes, 0);
 
-        let view_d2 = resolve(Some("2026-02-10"), now_thu_1800(), &conn).expect("resolve");
+        let view_d2 = resolve(Some("2026-02-10"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view_d2.day_total_minutes, 0);
         assert_eq!(
             view_d2.anomaly_lines.len(),
@@ -1734,10 +1818,11 @@ mod tests {
         let conn = test_db();
         let d1 = d(2026, 2, 9);
         let d2 = d(2026, 2, 10);
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
 
-        let view = resolve(Some("2026-02-10"), now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(Some("2026-02-10"), &now_thu_1800(), &conn).expect("resolve");
         assert!(view.stints.is_empty());
         assert_eq!(
             view.receiving_date_suffix,
@@ -1755,10 +1840,11 @@ mod tests {
         // 2026-02-15), the same week `today()` (Thu 2026-02-12) is in.
         let d1 = d(2026, 2, 9);
         let d2 = d(2026, 2, 10);
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
 
-        let view = resolve(Some("2026-02-09"), now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(Some("2026-02-09"), &now_thu_1800(), &conn).expect("resolve");
         // The recovered 75 minutes is the week's entire `worked`/
         // `fulfillment` -- no other data seeded, no prior week's carry.
         let expected = current_week_acct(2400 - 75, 75, 2400);
@@ -1772,13 +1858,26 @@ mod tests {
     fn resolve_eod_target_already_met_with_open_stint() {
         let conn = test_db();
         week_target::set_week_target(&conn, &wk(2026, 7), 5).expect("set target"); // tiny target
-        storage::insert_punch(&conn, PunchKind::Start, d(2026, 2, 9), t(9, 0), &Local)
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 2, 9),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 2, 9),
+            t(9, 10),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, today(), t(9, 0), &TimeZone::UTC)
             .expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d(2026, 2, 9), t(9, 10), &Local)
-            .expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, today(), t(9, 0), &Local).expect("insert");
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(view.has_open_stint);
         assert!(view.week_line.contains(" over "), "{}", view.week_line);
         assert_eq!(view.eod, Some(EodState::TargetAlreadyMet));
@@ -1795,15 +1894,25 @@ mod tests {
         let conn = test_db();
         week_target::set_week_target(&conn, &wk(2026, 6), 0).expect("set target");
         for day in [2, 3, 4, 5, 6] {
-            storage::insert_punch(&conn, PunchKind::Start, d(2026, 2, day), t(8, 0), &Local)
-                .expect("insert");
-            storage::insert_punch(&conn, PunchKind::End, d(2026, 2, day), t(14, 40), &Local)
-                .expect("insert");
+            storage::insert_punch(
+                &conn,
+                PunchKind::Start,
+                d(2026, 2, day),
+                t(8, 0),
+                &TimeZone::UTC,
+            )
+            .expect("insert");
+            storage::insert_punch(
+                &conn,
+                PunchKind::End,
+                d(2026, 2, day),
+                t(14, 40),
+                &TimeZone::UTC,
+            )
+            .expect("insert");
         }
-        let monday_0900 = Local
-            .from_local_datetime(&d(2026, 2, 9).and_hms_opt(9, 0, 0).unwrap())
-            .unwrap();
-        let view = resolve(None, monday_0900, &conn).expect("resolve");
+        let monday_0900 = zdt_utc(2026, 2, 9, 9, 0, 0);
+        let view = resolve(None, &monday_0900, &conn).expect("resolve");
         assert_eq!(view.header, "Mon 2026-02-09");
         assert_eq!(
             view.day_total_minutes, 0,
@@ -1824,14 +1933,24 @@ mod tests {
     #[test]
     fn resolve_f9b_saturday_pin_multiple_of_five_target() {
         let conn = test_db();
-        storage::insert_punch(&conn, PunchKind::Start, d(2026, 2, 14), t(9, 0), &Local)
-            .expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d(2026, 2, 14), t(11, 20), &Local)
-            .expect("insert"); // 140 min, arbitrary day total, not load-bearing
-        let saturday_1200 = Local
-            .from_local_datetime(&d(2026, 2, 14).and_hms_opt(12, 0, 0).unwrap())
-            .unwrap();
-        let view = resolve(None, saturday_1200, &conn).expect("resolve");
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 2, 14),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 2, 14),
+            t(11, 20),
+            &TimeZone::UTC,
+        )
+        .expect("insert"); // 140 min, arbitrary day total, not load-bearing
+        let saturday_1200 = zdt_utc(2026, 2, 14, 12, 0, 0);
+        let view = resolve(None, &saturday_1200, &conn).expect("resolve");
         assert_eq!(view.header, "Sat 2026-02-14");
         assert!(
             view.week_line.contains("left to 40h 00m target"),
@@ -1844,10 +1963,8 @@ mod tests {
     fn resolve_f9b_sunday_required_is_full_non_multiple_of_five_target() {
         let conn = test_db();
         week_target::set_week_target(&conn, &wk(2026, 7), 2011).expect("set target"); // 33h 31m
-        let sunday_1200 = Local
-            .from_local_datetime(&d(2026, 2, 15).and_hms_opt(12, 0, 0).unwrap())
-            .unwrap();
-        let view = resolve(None, sunday_1200, &conn).expect("resolve");
+        let sunday_1200 = zdt_utc(2026, 2, 15, 12, 0, 0);
+        let view = resolve(None, &sunday_1200, &conn).expect("resolve");
         assert_eq!(view.header, "Sun 2026-02-15");
         let out = render(&view);
         assert!(!out.contains("required"), "{out}");
@@ -1869,8 +1986,9 @@ mod tests {
         // No punches at all today: day_total_minutes stays 0, has_open_stint
         // is false by default -- so first give the day an open stint to
         // satisfy the `has_open_stint` precondition for `eod` to be `Some`.
-        storage::insert_punch(&conn, PunchKind::Start, today(), t(9, 0), &Local).expect("insert");
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        storage::insert_punch(&conn, PunchKind::Start, today(), t(9, 0), &TimeZone::UTC)
+            .expect("insert");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(
             matches!(view.eod, Some(EodState::At(_, EodDay::Tomorrow))),
             "expected a tomorrow marker: {:?}",
@@ -1891,12 +2009,24 @@ mod tests {
         // worked 10h -- a 2h surplus carries into week 2026-07 as
         // carry_in.
         week_target::set_week_target(&conn, &wk(2026, 6), 480).expect("set target");
-        storage::insert_punch(&conn, PunchKind::Start, d(2026, 2, 2), t(8, 0), &Local)
-            .expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d(2026, 2, 2), t(18, 0), &Local)
-            .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 2, 2),
+            t(8, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 2, 2),
+            t(18, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         let out = render(&view);
         assert!(
             out.contains(
@@ -1928,12 +2058,13 @@ mod tests {
     #[test]
     fn resolve_stale_open_start_age_5_shows_stale_line_with_time_and_age() {
         let conn = test_db();
-        let target = today() - ChronoDuration::days(5);
-        storage::insert_punch(&conn, PunchKind::Start, target, t(9, 0), &Local).expect("insert");
+        let target = today() - Span::new().days(5);
+        storage::insert_punch(&conn, PunchKind::Start, target, t(9, 0), &TimeZone::UTC)
+            .expect("insert");
 
         let view = resolve(
-            Some(&target.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&target.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -1942,7 +2073,7 @@ mod tests {
             view.anomaly_lines[0],
             "[!] unclosed start at 09:00, 5 days old (no stop recorded)"
         );
-        assert!(view.anomaly_lines[1].contains(&target.format("%Y-%m-%d").to_string()));
+        assert!(view.anomaly_lines[1].contains(&target.strftime("%Y-%m-%d").to_string()));
     }
 
     // §4.3 -- age 0 and age 1 stay non-anomalies.
@@ -1950,12 +2081,12 @@ mod tests {
     fn resolve_lone_open_start_age_zero_or_one_is_not_an_anomaly() {
         for age in [0i64, 1i64] {
             let conn = test_db();
-            let target = today() - ChronoDuration::days(age);
-            storage::insert_punch(&conn, PunchKind::Start, target, t(9, 0), &Local)
+            let target = today() - Span::new().days(age);
+            storage::insert_punch(&conn, PunchKind::Start, target, t(9, 0), &TimeZone::UTC)
                 .expect("insert");
             let view = resolve(
-                Some(&target.format("%Y-%m-%d").to_string()),
-                now_thu_1800(),
+                Some(&target.strftime("%Y-%m-%d").to_string()),
+                &now_thu_1800(),
                 &conn,
             )
             .expect("resolve");
@@ -1974,12 +2105,12 @@ mod tests {
     fn resolve_stale_boundary_ages_two_fourteen_fifteen_all_stale() {
         for age in [2i64, 14, 15] {
             let conn = test_db();
-            let target = today() - ChronoDuration::days(age);
-            storage::insert_punch(&conn, PunchKind::Start, target, t(9, 0), &Local)
+            let target = today() - Span::new().days(age);
+            storage::insert_punch(&conn, PunchKind::Start, target, t(9, 0), &TimeZone::UTC)
                 .expect("insert");
             let view = resolve(
-                Some(&target.format("%Y-%m-%d").to_string()),
-                now_thu_1800(),
+                Some(&target.strftime("%Y-%m-%d").to_string()),
+                &now_thu_1800(),
                 &conn,
             )
             .expect("resolve");
@@ -2000,13 +2131,15 @@ mod tests {
     #[test]
     fn resolve_two_open_starts_shows_only_e7_no_stale_line() {
         let conn = test_db();
-        let target = today() - ChronoDuration::days(5);
-        storage::insert_punch(&conn, PunchKind::Start, target, t(9, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, target, t(11, 0), &Local).expect("insert");
+        let target = today() - Span::new().days(5);
+        storage::insert_punch(&conn, PunchKind::Start, target, t(9, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, target, t(11, 0), &TimeZone::UTC)
+            .expect("insert");
 
         let view = resolve(
-            Some(&target.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&target.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2020,15 +2153,17 @@ mod tests {
     #[test]
     fn resolve_refused_join_two_opens_on_earlier_date_flags_both_dates() {
         let conn = test_db();
-        let d1 = today() - ChronoDuration::days(6);
-        let d2 = d1.succ_opt().unwrap();
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(9, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(11, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
+        let d1 = today() - Span::new().days(6);
+        let d2 = d1.tomorrow().unwrap();
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(9, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(11, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
 
         let view_d1 = resolve(
-            Some(&d1.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d1.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2042,8 +2177,8 @@ mod tests {
         );
 
         let view_d2 = resolve(
-            Some(&d2.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d2.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2087,16 +2222,18 @@ mod tests {
     #[test]
     fn resolve_refused_join_orphan_not_first_on_later_date_flags_both_dates() {
         let conn = test_db();
-        let d1 = today() - ChronoDuration::days(6);
-        let d2 = d1.succ_opt().unwrap();
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, d2, t(9, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(10, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(13, 0), &Local).expect("insert");
+        let d1 = today() - Span::new().days(6);
+        let d2 = d1.tomorrow().unwrap();
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d2, t(9, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(10, 0), &TimeZone::UTC).expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(13, 0), &TimeZone::UTC).expect("insert");
 
         let view_d1 = resolve(
-            Some(&d1.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d1.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2108,8 +2245,8 @@ mod tests {
         );
 
         let view_d2 = resolve(
-            Some(&d2.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d2.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2125,15 +2262,16 @@ mod tests {
     #[test]
     fn resolve_refused_join_two_orphans_on_later_date_flags_both_dates() {
         let conn = test_db();
-        let d1 = today() - ChronoDuration::days(6);
-        let d2 = d1.succ_opt().unwrap();
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(1, 0), &Local).expect("insert");
+        let d1 = today() - Span::new().days(6);
+        let d2 = d1.tomorrow().unwrap();
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(1, 0), &TimeZone::UTC).expect("insert");
 
         let view_d1 = resolve(
-            Some(&d1.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d1.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2145,8 +2283,8 @@ mod tests {
         );
 
         let view_d2 = resolve(
-            Some(&d2.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d2.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2163,14 +2301,15 @@ mod tests {
     #[test]
     fn resolve_clean_splice_produces_no_refused_join_line() {
         let conn = test_db();
-        let d1 = today() - ChronoDuration::days(6);
-        let d2 = d1.succ_opt().unwrap();
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
+        let d1 = today() - Span::new().days(6);
+        let d2 = d1.tomorrow().unwrap();
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(23, 30), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
 
         let view_d1 = resolve(
-            Some(&d1.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d1.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2182,8 +2321,8 @@ mod tests {
         );
 
         let view_d2 = resolve(
-            Some(&d2.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d2.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2200,14 +2339,21 @@ mod tests {
     #[test]
     fn resolve_refused_join_at_yesterday_today_boundary_shows_on_todays_status() {
         let conn = test_db();
-        let yesterday = today() - ChronoDuration::days(1);
-        storage::insert_punch(&conn, PunchKind::Start, yesterday, t(23, 0), &Local)
+        let yesterday = today() - Span::new().days(1);
+        storage::insert_punch(&conn, PunchKind::Start, yesterday, t(23, 0), &TimeZone::UTC)
             .expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, yesterday, t(23, 30), &Local)
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            yesterday,
+            t(23, 30),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, today(), t(0, 15), &TimeZone::UTC)
             .expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, today(), t(0, 15), &Local).expect("insert");
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(
             view.anomaly_lines
                 .iter()
@@ -2222,15 +2368,17 @@ mod tests {
     #[test]
     fn resolve_ordering_e7_then_refused_join_with_next() {
         let conn = test_db();
-        let d1 = today() - ChronoDuration::days(6);
-        let d2 = d1.succ_opt().unwrap();
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(9, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(11, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
+        let d1 = today() - Span::new().days(6);
+        let d2 = d1.tomorrow().unwrap();
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(9, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(11, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
 
         let view = resolve(
-            Some(&d1.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d1.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2252,18 +2400,19 @@ mod tests {
     #[test]
     fn resolve_ordering_stale_then_e8_then_refused_join_with_next() {
         let conn = test_db();
-        let d1 = today() - ChronoDuration::days(6);
-        let d2 = d1.succ_opt().unwrap();
+        let d1 = today() - Span::new().days(6);
+        let d2 = d1.tomorrow().unwrap();
         // d1: one stale open start (age 6) plus an unrelated orphaned end.
-        storage::insert_punch(&conn, PunchKind::Start, d1, t(9, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d1, t(8, 0), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d1, t(9, 0), &TimeZone::UTC)
+            .expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d1, t(8, 0), &TimeZone::UTC).expect("insert");
         // d1/d2 boundary: two orphans on d2 refuse the join.
-        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::End, d2, t(1, 0), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(0, 45), &TimeZone::UTC).expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d2, t(1, 0), &TimeZone::UTC).expect("insert");
 
         let view = resolve(
-            Some(&d1.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d1.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2295,10 +2444,11 @@ mod tests {
     fn resolve_lookback_lists_stale_starts_oldest_first() {
         let conn = test_db();
         for age in [3i64, 7, 14] {
-            let d = today() - ChronoDuration::days(age);
-            storage::insert_punch(&conn, PunchKind::Start, d, t(9, 0), &Local).expect("insert");
+            let d = today() - Span::new().days(age);
+            storage::insert_punch(&conn, PunchKind::Start, d, t(9, 0), &TimeZone::UTC)
+                .expect("insert");
         }
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         let idx14 = view
             .anomaly_lines
             .iter()
@@ -2322,11 +2472,12 @@ mod tests {
     #[test]
     fn resolve_lookback_multi_open_form_for_two_opens_at_one_age() {
         let conn = test_db();
-        let d = today() - ChronoDuration::days(5);
-        storage::insert_punch(&conn, PunchKind::Start, d, t(9, 0), &Local).expect("insert");
-        storage::insert_punch(&conn, PunchKind::Start, d, t(11, 0), &Local).expect("insert");
+        let d = today() - Span::new().days(5);
+        storage::insert_punch(&conn, PunchKind::Start, d, t(9, 0), &TimeZone::UTC).expect("insert");
+        storage::insert_punch(&conn, PunchKind::Start, d, t(11, 0), &TimeZone::UTC)
+            .expect("insert");
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(
             view.anomaly_lines
                 .iter()
@@ -2337,7 +2488,7 @@ mod tests {
         assert!(
             view.anomaly_lines
                 .iter()
-                .any(|l| l.contains(&format!("see mlm status {}", d.format("%Y-%m-%d")))),
+                .any(|l| l.contains(&format!("see mlm status {}", d.strftime("%Y-%m-%d")))),
             "{:?}",
             view.anomaly_lines
         );
@@ -2348,14 +2499,14 @@ mod tests {
     #[test]
     fn resolve_status_for_non_today_date_runs_no_lookback() {
         let conn = test_db();
-        let stale_date = today() - ChronoDuration::days(5);
-        storage::insert_punch(&conn, PunchKind::Start, stale_date, t(9, 0), &Local)
+        let stale_date = today() - Span::new().days(5);
+        storage::insert_punch(&conn, PunchKind::Start, stale_date, t(9, 0), &TimeZone::UTC)
             .expect("insert");
-        let other_date = today() - ChronoDuration::days(1);
+        let other_date = today() - Span::new().days(1);
 
         let view = resolve(
-            Some(&other_date.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&other_date.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2378,13 +2529,13 @@ mod tests {
     #[test]
     fn resolve_explicit_todays_date_string_still_runs_lookback() {
         let conn = test_db();
-        let stale_date = today() - ChronoDuration::days(5);
-        storage::insert_punch(&conn, PunchKind::Start, stale_date, t(9, 0), &Local)
+        let stale_date = today() - Span::new().days(5);
+        storage::insert_punch(&conn, PunchKind::Start, stale_date, t(9, 0), &TimeZone::UTC)
             .expect("insert");
 
         let view = resolve(
-            Some(&today().format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&today().strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2400,10 +2551,10 @@ mod tests {
     #[test]
     fn resolve_lookback_orphan_alone_produces_no_lookback_line() {
         let conn = test_db();
-        let d = today() - ChronoDuration::days(5);
-        storage::insert_punch(&conn, PunchKind::End, d, t(18, 0), &Local).expect("insert");
+        let d = today() - Span::new().days(5);
+        storage::insert_punch(&conn, PunchKind::End, d, t(18, 0), &TimeZone::UTC).expect("insert");
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(
             !view.anomaly_lines.iter().any(|l| l.contains("days ago")),
             "{:?}",
@@ -2416,12 +2567,12 @@ mod tests {
     #[test]
     fn resolve_age_fifteen_stale_on_own_date_but_absent_from_lookback() {
         let conn = test_db();
-        let d = today() - ChronoDuration::days(15);
-        storage::insert_punch(&conn, PunchKind::Start, d, t(9, 0), &Local).expect("insert");
+        let d = today() - Span::new().days(15);
+        storage::insert_punch(&conn, PunchKind::Start, d, t(9, 0), &TimeZone::UTC).expect("insert");
 
         let own_view = resolve(
-            Some(&d.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2434,7 +2585,7 @@ mod tests {
             own_view.anomaly_lines
         );
 
-        let today_view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let today_view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(
             !today_view
                 .anomaly_lines
@@ -2450,22 +2601,22 @@ mod tests {
     #[test]
     fn resolve_stale_start_fix_round_trip_via_stop_clears_anomaly() {
         let conn = test_db();
-        let d = today() - ChronoDuration::days(5);
-        storage::insert_punch(&conn, PunchKind::Start, d, t(9, 0), &Local).expect("insert");
+        let d = today() - Span::new().days(5);
+        storage::insert_punch(&conn, PunchKind::Start, d, t(9, 0), &TimeZone::UTC).expect("insert");
 
         let before = resolve(
-            Some(&d.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
         assert!(!before.anomaly_lines.is_empty());
 
-        storage::insert_punch(&conn, PunchKind::End, d, t(17, 0), &Local).expect("insert");
+        storage::insert_punch(&conn, PunchKind::End, d, t(17, 0), &TimeZone::UTC).expect("insert");
 
         let after = resolve(
-            Some(&d.format("%Y-%m-%d").to_string()),
-            now_thu_1800(),
+            Some(&d.strftime("%Y-%m-%d").to_string()),
+            &now_thu_1800(),
             &conn,
         )
         .expect("resolve");
@@ -2477,10 +2628,10 @@ mod tests {
     #[test]
     fn resolve_orphaned_end_fix_round_trip_via_delete_clears_anomaly() {
         let conn = test_db();
-        let id = storage::insert_punch(&conn, PunchKind::End, today(), t(18, 0), &Local)
+        let id = storage::insert_punch(&conn, PunchKind::End, today(), t(18, 0), &TimeZone::UTC)
             .expect("insert");
 
-        let before = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let before = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(
             before
                 .anomaly_lines
@@ -2490,7 +2641,7 @@ mod tests {
 
         storage::delete_punch(&conn, id).expect("delete");
 
-        let after = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let after = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(after.anomaly_lines.is_empty(), "{:?}", after.anomaly_lines);
     }
 
@@ -2502,13 +2653,19 @@ mod tests {
         // refused-join checks from one fixture can never interact with
         // another's.
         let e7_conn = test_db();
-        let e7_date = today() - ChronoDuration::days(6);
-        storage::insert_punch(&e7_conn, PunchKind::Start, e7_date, t(9, 0), &Local)
+        let e7_date = today() - Span::new().days(6);
+        storage::insert_punch(&e7_conn, PunchKind::Start, e7_date, t(9, 0), &TimeZone::UTC)
             .expect("insert");
-        storage::insert_punch(&e7_conn, PunchKind::Start, e7_date, t(11, 0), &Local)
-            .expect("insert");
-        let e7_str = e7_date.format("%Y-%m-%d").to_string();
-        let e7_view = resolve(Some(&e7_str), now_thu_1800(), &e7_conn).expect("resolve");
+        storage::insert_punch(
+            &e7_conn,
+            PunchKind::Start,
+            e7_date,
+            t(11, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        let e7_str = e7_date.strftime("%Y-%m-%d").to_string();
+        let e7_view = resolve(Some(&e7_str), &now_thu_1800(), &e7_conn).expect("resolve");
         assert!(
             e7_view
                 .anomaly_lines
@@ -2517,11 +2674,17 @@ mod tests {
         );
 
         let stale_conn = test_db();
-        let stale_date = today() - ChronoDuration::days(5);
-        storage::insert_punch(&stale_conn, PunchKind::Start, stale_date, t(9, 0), &Local)
-            .expect("insert");
-        let stale_str = stale_date.format("%Y-%m-%d").to_string();
-        let stale_view = resolve(Some(&stale_str), now_thu_1800(), &stale_conn).expect("resolve");
+        let stale_date = today() - Span::new().days(5);
+        storage::insert_punch(
+            &stale_conn,
+            PunchKind::Start,
+            stale_date,
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        let stale_str = stale_date.strftime("%Y-%m-%d").to_string();
+        let stale_view = resolve(Some(&stale_str), &now_thu_1800(), &stale_conn).expect("resolve");
         assert!(
             stale_view
                 .anomaly_lines
@@ -2530,10 +2693,11 @@ mod tests {
         );
 
         let e8_conn = test_db();
-        let e8_date = today() - ChronoDuration::days(4);
-        storage::insert_punch(&e8_conn, PunchKind::End, e8_date, t(18, 0), &Local).expect("insert");
-        let e8_str = e8_date.format("%Y-%m-%d").to_string();
-        let e8_view = resolve(Some(&e8_str), now_thu_1800(), &e8_conn).expect("resolve");
+        let e8_date = today() - Span::new().days(4);
+        storage::insert_punch(&e8_conn, PunchKind::End, e8_date, t(18, 0), &TimeZone::UTC)
+            .expect("insert");
+        let e8_str = e8_date.strftime("%Y-%m-%d").to_string();
+        let e8_view = resolve(Some(&e8_str), &now_thu_1800(), &e8_conn).expect("resolve");
         assert!(
             e8_view
                 .anomaly_lines
@@ -2542,17 +2706,17 @@ mod tests {
         );
 
         let lookback_conn = test_db();
-        let lookback_date = today() - ChronoDuration::days(9);
+        let lookback_date = today() - Span::new().days(9);
         storage::insert_punch(
             &lookback_conn,
             PunchKind::Start,
             lookback_date,
             t(9, 0),
-            &Local,
+            &TimeZone::UTC,
         )
         .expect("insert");
-        let lookback_str = lookback_date.format("%Y-%m-%d").to_string();
-        let today_view = resolve(None, now_thu_1800(), &lookback_conn).expect("resolve");
+        let lookback_str = lookback_date.strftime("%Y-%m-%d").to_string();
+        let today_view = resolve(None, &now_thu_1800(), &lookback_conn).expect("resolve");
         assert!(
             today_view
                 .anomaly_lines
@@ -2568,14 +2732,19 @@ mod tests {
     // and est. EOD projects from the open start.
     // -----------------------------------------------------------------
 
-    fn punch(conn: &Connection, kind: PunchKind, date: NaiveDate, time: NaiveTime) {
-        storage::insert_punch(conn, kind, date, time, &Local).expect("insert");
+    fn punch(conn: &Connection, kind: PunchKind, date: Date, time: Time) {
+        storage::insert_punch(conn, kind, date, time, &TimeZone::UTC).expect("insert");
     }
 
-    fn now_at(date: NaiveDate, h: u32, m: u32, s: u32) -> DateTime<Local> {
-        Local
-            .from_local_datetime(&date.and_hms_opt(h, m, s).unwrap())
-            .unwrap()
+    fn now_at(date: Date, h: u32, m: u32, s: u32) -> ZonedDateTime {
+        zdt_utc(
+            i32::from(date.year()),
+            date.month() as u32,
+            date.day() as u32,
+            h,
+            m,
+            s,
+        )
     }
 
     /// Mon-Wed of week 2026-07 (1310 min) plus 445 completed minutes
@@ -2602,7 +2771,7 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(17, 45));
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.eod, Some(EodState::At(t(20, 30), EodDay::Today)));
         let out = render(&view);
         assert!(
@@ -2616,7 +2785,7 @@ mod tests {
             view.week_line
         );
 
-        let later = resolve(None, now_at(today(), 18, 30, 0), &conn).expect("resolve");
+        let later = resolve(None, &now_at(today(), 18, 30, 0), &conn).expect("resolve");
         assert!(
             later
                 .week_line
@@ -2632,8 +2801,8 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(17, 45));
 
-        let a = resolve(None, now_at(today(), 18, 0, 20), &conn).expect("resolve");
-        let b = resolve(None, now_at(today(), 18, 30, 45), &conn).expect("resolve");
+        let a = resolve(None, &now_at(today(), 18, 0, 20), &conn).expect("resolve");
+        let b = resolve(None, &now_at(today(), 18, 30, 45), &conn).expect("resolve");
         assert_eq!(a.eod, b.eod);
         assert_eq!(a.eod, Some(EodState::At(t(20, 30), EodDay::Today)));
         assert!(
@@ -2655,7 +2824,7 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(17, 45));
 
-        let view = resolve(None, now_at(today(), 21, 0, 0), &conn).expect("resolve");
+        let view = resolve(None, &now_at(today(), 21, 0, 0), &conn).expect("resolve");
         assert_eq!(view.eod, Some(EodState::TargetAlreadyMet));
         let out = render(&view);
         assert!(
@@ -2675,7 +2844,7 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(17, 45));
 
-        let view = resolve(None, now_at(today(), 20, 30, 0), &conn).expect("resolve");
+        let view = resolve(None, &now_at(today(), 20, 30, 0), &conn).expect("resolve");
         assert_eq!(view.eod, Some(EodState::TargetAlreadyMet));
         let out = render(&view);
         assert!(
@@ -2693,7 +2862,7 @@ mod tests {
         let conn = test_db();
         seed_thursday_completed(&conn);
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(!view.has_open_stint);
         assert_eq!(view.eod, None);
         assert!(
@@ -2711,7 +2880,7 @@ mod tests {
         punch(&conn, PunchKind::Start, today(), t(17, 30));
         punch(&conn, PunchKind::Start, today(), t(17, 45));
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(
             view.week_line.contains("02h 30m left to 32h 00m"),
             "{}",
@@ -2727,7 +2896,7 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(22, 0));
 
-        let view = resolve(None, now_at(today(), 22, 10, 0), &conn).expect("resolve");
+        let view = resolve(None, &now_at(today(), 22, 10, 0), &conn).expect("resolve");
         assert!(
             view.week_line.contains("02h 35m left to 32h 00m"),
             "{}",
@@ -2744,7 +2913,7 @@ mod tests {
         let conn = test_db();
         week_target::set_week_target(&conn, &wk(2026, 7), target).expect("set target");
         punch(&conn, PunchKind::Start, today(), t(h, m));
-        let view = resolve(None, now_at(today(), h, m, 0), &conn).expect("resolve");
+        let view = resolve(None, &now_at(today(), h, m, 0), &conn).expect("resolve");
         let out = render(&view);
         let at = out
             .find("est. EOD")
@@ -2782,10 +2951,10 @@ mod tests {
         let conn = test_db();
         punch(&conn, PunchKind::Start, d(2026, 2, 11), t(20, 0));
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(!view.has_open_stint);
         assert_eq!(view.eod, None);
-        let baseline = resolve(None, now_thu_1800(), &test_db()).expect("resolve");
+        let baseline = resolve(None, &now_thu_1800(), &test_db()).expect("resolve");
         assert_eq!(view.week_line, baseline.week_line);
     }
 
@@ -2796,7 +2965,7 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(19, 0));
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(
             view.week_line.contains("02h 45m left to 32h 00m"),
             "{}",
@@ -2813,7 +2982,7 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(19, 0));
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(view.week_line.contains(" over "), "{}", view.week_line);
         assert_eq!(view.eod, Some(EodState::TargetAlreadyMet));
     }
@@ -2829,7 +2998,7 @@ mod tests {
         let friday = d(2026, 2, 13);
         punch(&conn, PunchKind::Start, friday, t(9, 0));
 
-        let view = resolve(None, now_at(friday, 18, 0, 0), &conn).expect("resolve");
+        let view = resolve(None, &now_at(friday, 18, 0, 0), &conn).expect("resolve");
         let out = render(&view);
         assert!(
             view.week_line.contains("01h 00m over 40h 00m target"),
@@ -2847,7 +3016,7 @@ mod tests {
         punch(&conn, PunchKind::Start, today(), t(17, 45));
         punch(&conn, PunchKind::End, d(2026, 2, 13), t(0, 30));
 
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(!view.has_open_stint);
         assert_eq!(view.eod, None);
         // The spliced stint (17:45 to 00:30, 405 min) is completed time,
@@ -2875,7 +3044,7 @@ mod tests {
         }
     }
 
-    fn week_line_for(conn: &Connection, now: DateTime<Local>) -> String {
+    fn week_line_for(conn: &Connection, now: &ZonedDateTime) -> String {
         resolve(None, now, conn).expect("resolve").week_line
     }
 
@@ -2898,7 +3067,7 @@ mod tests {
         ] {
             let conn = test_db();
             seed_days(&conn, &[480, 480, 480, thu]);
-            assert_eq!(week_line_for(&conn, now_thu_1800()), want, "thu={thu}");
+            assert_eq!(week_line_for(&conn, &now_thu_1800()), want, "thu={thu}");
         }
     }
 
@@ -2922,7 +3091,7 @@ mod tests {
             let conn = test_db();
             seed_days(&conn, &[480, 480, 480, 480, fri]);
             assert_eq!(
-                week_line_for(&conn, now_at(d(2026, 2, 13), 18, 0, 0)),
+                week_line_for(&conn, &now_at(d(2026, 2, 13), 18, 0, 0)),
                 want,
                 "fri={fri}"
             );
@@ -2936,7 +3105,7 @@ mod tests {
         let conn = test_db();
         week_target::set_week_target(&conn, &wk(2026, 7), 2011).expect("set target");
         punch(&conn, PunchKind::Start, d(2026, 2, 15), t(12, 0));
-        let view = resolve(None, now_at(d(2026, 2, 15), 12, 0, 0), &conn).expect("resolve");
+        let view = resolve(None, &now_at(d(2026, 2, 15), 12, 0, 0), &conn).expect("resolve");
         assert_eq!(
             view.week_line,
             "Week 2026-07:  33h 31m left to 33h 31m target (fulfillment 00h 00m / target 33h 31m)"
@@ -2956,7 +3125,7 @@ mod tests {
         seed_days(&conn, &[480, 480, 480, 480]);
         punch(&conn, PunchKind::Start, d(2026, 2, 15), t(0, 0));
 
-        let short = resolve(None, now_at(d(2026, 2, 15), 1, 30, 0), &conn).expect("resolve");
+        let short = resolve(None, &now_at(d(2026, 2, 15), 1, 30, 0), &conn).expect("resolve");
         assert!(
             short.week_line.contains("00h 01m left to 33h 31m target"),
             "{}",
@@ -2964,7 +3133,7 @@ mod tests {
         );
         assert_eq!(short.eod, Some(EodState::At(t(1, 31), EodDay::Today)));
 
-        let met = resolve(None, now_at(d(2026, 2, 15), 1, 31, 0), &conn).expect("resolve");
+        let met = resolve(None, &now_at(d(2026, 2, 15), 1, 31, 0), &conn).expect("resolve");
         assert!(
             met.week_line.contains("00h 00m left to 33h 31m target"),
             "{}",
@@ -2980,13 +3149,13 @@ mod tests {
         week_target::set_week_target(&conn, &wk(2026, 7), 0).expect("set target");
         let monday = d(2026, 2, 9);
         assert_eq!(
-            week_line_for(&conn, now_at(monday, 9, 0, 0)),
+            week_line_for(&conn, &now_at(monday, 9, 0, 0)),
             "Week 2026-07:  00h 00m left to 00h 00m by end of Monday (fulfillment 00h 00m / target 00h 00m)"
         );
         punch(&conn, PunchKind::Start, monday, t(9, 0));
         punch(&conn, PunchKind::End, monday, t(11, 0));
         assert_eq!(
-            week_line_for(&conn, now_at(monday, 12, 0, 0)),
+            week_line_for(&conn, &now_at(monday, 12, 0, 0)),
             "Week 2026-07:  02h 00m over 00h 00m by end of Monday (fulfillment 02h 00m / target 00h 00m)"
         );
     }
@@ -2998,9 +3167,9 @@ mod tests {
             let now = now_at(d(2026, 2, day), 10, 0, 0);
             let conn = test_db();
             punch(&conn, PunchKind::Start, d(2026, 2, day), t(9, 0));
-            let out = render(&resolve(None, now, &conn).unwrap());
+            let out = render(&resolve(None, &now, &conn).unwrap());
             assert!(!out.contains("required"), "day {day}: {out}");
-            let out = render(&resolve(None, now, &test_db()).unwrap());
+            let out = render(&resolve(None, &now, &test_db()).unwrap());
             assert!(!out.contains("required"), "day {day}: {out}");
         }
     }
@@ -3011,7 +3180,7 @@ mod tests {
         let conn = test_db();
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(17, 45));
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.day_total_minutes, 445 + 15);
         let out = render(&view);
         assert!(
@@ -3027,7 +3196,7 @@ mod tests {
         let conn = test_db();
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(19, 0));
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.day_total_minutes, 445);
         let out = render(&view);
         assert!(
@@ -3041,7 +3210,7 @@ mod tests {
     fn pit_earlier_page_flags_unchanged_and_get_no_live() {
         let conn = test_db();
         punch(&conn, PunchKind::Start, d(2026, 2, 11), t(20, 0));
-        let out = render(&resolve(Some("2026-02-11"), now_thu_1800(), &conn).unwrap());
+        let out = render(&resolve(Some("2026-02-11"), &now_thu_1800(), &conn).unwrap());
         assert!(
             out.contains("Day total:     00h 00m (+ ongoing)\n"),
             "{out}"
@@ -3049,7 +3218,7 @@ mod tests {
 
         let conn = test_db();
         punch(&conn, PunchKind::Start, d(2026, 2, 7), t(20, 0));
-        let out = render(&resolve(Some("2026-02-07"), now_thu_1800(), &conn).unwrap());
+        let out = render(&resolve(Some("2026-02-07"), &now_thu_1800(), &conn).unwrap());
         assert!(
             out.contains("Day total:     00h 00m (+ unclosed)\n"),
             "{out}"
@@ -3065,8 +3234,8 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(17, 45));
 
-        let today_view = resolve(None, now_thu_1800(), &conn).expect("resolve");
-        let monday = resolve(Some("2026-02-09"), now_thu_1800(), &conn).expect("resolve");
+        let today_view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
+        let monday = resolve(Some("2026-02-09"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(monday.week_line, today_view.week_line);
         assert!(
             monday
@@ -3088,8 +3257,8 @@ mod tests {
         let conn = test_db();
         punch(&conn, PunchKind::Start, today(), t(17, 45));
         punch(&conn, PunchKind::End, d(2026, 2, 13), t(0, 30));
-        let today_view = resolve(None, now_thu_1800(), &conn).expect("resolve");
-        let monday = resolve(Some("2026-02-09"), now_thu_1800(), &conn).expect("resolve");
+        let today_view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
+        let monday = resolve(Some("2026-02-09"), &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(monday.week_line, today_view.week_line);
         assert!(
             monday.week_line.contains("(fulfillment 06h 45m / target"),
@@ -3106,7 +3275,7 @@ mod tests {
         seed_thursday_completed(&conn);
         punch(&conn, PunchKind::Start, today(), t(17, 45));
         let view =
-            week_view::build_week_view(&conn, wk(2026, 8), now_thu_1800()).expect("build view");
+            week_view::build_week_view(&conn, wk(2026, 8), &now_thu_1800()).expect("build view");
         // fulfillment 1755 + 15 live; owed = 2400 - (1770 - 2400) = 3030.
         assert_eq!(view.headline, "Total behind: 50h 30m");
         assert_eq!(view.carry_in_minutes, 1770 - 2400);
@@ -3115,11 +3284,11 @@ mod tests {
     // Open starts dated before today earn no live credit.
     #[test]
     fn pit_old_open_starts_earn_no_live() {
-        let baseline = week_line_for(&test_db(), now_thu_1800());
+        let baseline = week_line_for(&test_db(), &now_thu_1800());
         for day in [d(2026, 2, 11), d(2026, 2, 10)] {
             let conn = test_db();
             punch(&conn, PunchKind::Start, day, t(9, 0));
-            assert_eq!(week_line_for(&conn, now_thu_1800()), baseline, "{day}");
+            assert_eq!(week_line_for(&conn, &now_thu_1800()), baseline, "{day}");
         }
     }
 
@@ -3148,7 +3317,7 @@ mod tests {
         punch(&conn, PunchKind::End, thu, t(16, 55));
         punch(&conn, PunchKind::Start, thu, t(17, 25));
 
-        let out = render(&resolve(None, now_at(thu, 18, 5, 0), &conn).expect("resolve"));
+        let out = render(&resolve(None, &now_at(thu, 18, 5, 0), &conn).expect("resolve"));
         let want = "Thu 2026-10-01\n\
 \n\
 Day total:     08h 05m (incl. ongoing), est. EOD 21:25\n\
@@ -3179,7 +3348,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
         punch(&conn, PunchKind::Start, fri, t(6, 0));
         punch(&conn, PunchKind::End, fri, t(6, 15));
         punch(&conn, PunchKind::Start, fri, t(16, 0));
-        let view = resolve(None, now_at(fri, 18, 0, 0), &conn).expect("resolve");
+        let view = resolve(None, &now_at(fri, 18, 0, 0), &conn).expect("resolve");
         assert_eq!(
             view.week_line,
             "Week 2026-40:  01h 10m over 40h 00m target (fulfillment 41h 10m = worked 34h 15m + carry-in 06h 55m / target 40h 00m)"
@@ -3212,6 +3381,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
             &DateAnomalies::none(today()),
             Vec::new(),
             Some(&marker_two_weeks()),
+            &TimeZone::UTC,
         );
         assert_eq!(lines, vec![MARKER_LINE.to_string()]);
     }
@@ -3219,8 +3389,13 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     #[test]
     fn compose_anomaly_lines_orders_block_then_lookback_then_marker() {
         let lookback = vec!["[!] lookback line".to_string()];
-        let lines = compose_anomaly_lines(&e8_facts(), lookback, Some(&marker_two_weeks()));
-        let block = e8_facts().detail_lines();
+        let lines = compose_anomaly_lines(
+            &e8_facts(),
+            lookback,
+            Some(&marker_two_weeks()),
+            &TimeZone::UTC,
+        );
+        let block = e8_facts().detail_lines(&TimeZone::UTC);
         let mut want = block.clone();
         want.push("[!] lookback line".to_string());
         want.push(MARKER_LINE.to_string());
@@ -3231,11 +3406,19 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     #[test]
     fn compose_anomaly_lines_without_marker_is_todays_lines() {
         let lookback = vec!["[!] lookback line".to_string()];
-        let lines = compose_anomaly_lines(&e8_facts(), lookback, None);
-        let mut want = e8_facts().detail_lines();
+        let lines = compose_anomaly_lines(&e8_facts(), lookback, None, &TimeZone::UTC);
+        let mut want = e8_facts().detail_lines(&TimeZone::UTC);
         want.push("[!] lookback line".to_string());
         assert_eq!(lines, want);
-        assert!(compose_anomaly_lines(&DateAnomalies::none(today()), Vec::new(), None).is_empty());
+        assert!(
+            compose_anomaly_lines(
+                &DateAnomalies::none(today()),
+                Vec::new(),
+                None,
+                &TimeZone::UTC
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -3253,7 +3436,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     #[test]
     fn resolve_has_no_marker_line_while_the_scan_is_a_stub() {
         let conn = test_db();
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert!(view.anomaly_lines.is_empty());
     }
 
@@ -3264,13 +3447,8 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     /// A note-only first week (2026-02), worked weeks with carry, a target
     /// override, and a running Thursday in the current week (2026-07).
     fn seed_ledger_fixture(conn: &Connection) {
-        storage::insert_note(
-            conn,
-            d(2026, 1, 5),
-            "kickoff",
-            now_thu_1800().with_timezone(&Utc),
-        )
-        .expect("insert note");
+        storage::insert_note(conn, d(2026, 1, 5), "kickoff", now_thu_1800().timestamp())
+            .expect("insert note");
         punch(conn, PunchKind::Start, d(2026, 1, 19), t(9, 0));
         punch(conn, PunchKind::End, d(2026, 1, 19), t(17, 0));
         conn.execute(
@@ -3295,9 +3473,9 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
             wk(2026, 5),
             wk(2026, 6),
         ] {
-            let status = resolve(Some(&week.start().to_string()), now_thu_1800(), &conn)
+            let status = resolve(Some(&week.start().to_string()), &now_thu_1800(), &conn)
                 .expect("resolve status");
-            let view = week_view::build_week_view(&conn, week, now_thu_1800()).expect("view");
+            let view = week_view::build_week_view(&conn, week, &now_thu_1800()).expect("view");
             assert_eq!(
                 status.week_line,
                 format!("Week {week}:  {}", view.headline),
@@ -3310,8 +3488,8 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     fn status_current_week_line_carries_the_week_view_figures() {
         let conn = test_db();
         seed_ledger_fixture(&conn);
-        let status = resolve(None, now_thu_1800(), &conn).expect("resolve status");
-        let view = week_view::build_week_view(&conn, wk(2026, 7), now_thu_1800()).expect("view");
+        let status = resolve(None, &now_thu_1800(), &conn).expect("resolve status");
+        let view = week_view::build_week_view(&conn, wk(2026, 7), &now_thu_1800()).expect("view");
         assert!(
             status.week_line.contains(&view.headline),
             "{}",
@@ -3332,7 +3510,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     fn history_accounting_matches_between_two_loads() {
         let conn = test_db();
         seed_ledger_fixture(&conn);
-        let now_utc = now_thu_1800().with_timezone(&Utc);
+        let now_utc = now_thu_1800().timestamp();
         for week in [wk(2026, 2), wk(2026, 5), wk(2026, 7)] {
             let first = history::load_history(&conn, week, today(), now_utc).expect("load");
             let second = history::load_history(&conn, week, today(), now_utc).expect("load");
@@ -3344,12 +3522,12 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     // overnight stint line
     // -----------------------------------------------------------------
 
-    fn now_1330() -> DateTime<Local> {
+    fn now_1330() -> ZonedDateTime {
         now_at(today(), 13, 30, 0)
     }
 
-    fn yesterday() -> NaiveDate {
-        today() - ChronoDuration::days(1)
+    fn yesterday() -> Date {
+        today() - Span::new().days(1)
     }
 
     const OVERNIGHT_22: &str =
@@ -3359,7 +3537,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     fn overnight_line_with_no_punches_today() {
         let conn = test_db();
         punch(&conn, PunchKind::Start, yesterday(), t(22, 0));
-        let view = resolve(None, now_1330(), &conn).expect("resolve");
+        let view = resolve(None, &now_1330(), &conn).expect("resolve");
         assert_eq!(
             view.overnight,
             Some(OvernightLine {
@@ -3386,8 +3564,8 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
         }
         punch(&with, PunchKind::Start, yesterday(), t(22, 0));
 
-        let a = resolve(None, now_1330(), &with).expect("resolve");
-        let b = resolve(None, now_1330(), &without).expect("resolve");
+        let a = resolve(None, &now_1330(), &with).expect("resolve");
+        let b = resolve(None, &now_1330(), &without).expect("resolve");
         let lines: Vec<String> = render(&a).lines().map(str::to_string).collect();
         let over = lines.iter().position(|l| l == OVERNIGHT_22).expect("line");
         assert!(lines[over + 1].starts_with("  09:00-12:00"), "{lines:?}");
@@ -3399,8 +3577,8 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
         assert_eq!(a.stints, b.stints);
         assert_eq!(a.open_stint_age, b.open_stint_age);
 
-        let wa = week_view::build_week_view(&with, wk(2026, 7), now_1330()).expect("view");
-        let wb = week_view::build_week_view(&without, wk(2026, 7), now_1330()).expect("view");
+        let wa = week_view::build_week_view(&with, wk(2026, 7), &now_1330()).expect("view");
+        let wb = week_view::build_week_view(&without, wk(2026, 7), &now_1330()).expect("view");
         assert_eq!(wa.worked_minutes, wb.worked_minutes);
         assert_eq!(wa.fulfillment_minutes, wb.fulfillment_minutes);
         assert_eq!(wa.carry_in_minutes, wb.carry_in_minutes);
@@ -3412,7 +3590,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
         let conn = test_db();
         punch(&conn, PunchKind::Start, yesterday(), t(22, 0));
         punch(&conn, PunchKind::Start, today(), t(9, 0));
-        let view = resolve(None, now_1330(), &conn).expect("resolve");
+        let view = resolve(None, &now_1330(), &conn).expect("resolve");
         let out = render(&view);
         let now_lines: Vec<&str> = out.lines().filter(|l| l.contains("-now")).collect();
         assert_eq!(now_lines.len(), 2, "{out}");
@@ -3468,12 +3646,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
             (
                 "age two",
                 Box::new(|c: &Connection| {
-                    punch(
-                        c,
-                        PunchKind::Start,
-                        today() - ChronoDuration::days(2),
-                        t(9, 0),
-                    );
+                    punch(c, PunchKind::Start, today() - Span::new().days(2), t(9, 0));
                 }),
                 false,
             ),
@@ -3485,7 +3658,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
         for (name, seed, expected) in overnight_fixtures() {
             let conn = test_db();
             seed(&conn);
-            let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+            let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
             let hint = view
                 .anomaly_lines
                 .iter()
@@ -3501,10 +3674,10 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
         punch(
             &conn,
             PunchKind::Start,
-            today() - ChronoDuration::days(2),
+            today() - Span::new().days(2),
             t(9, 0),
         );
-        let view = resolve(None, now_thu_1800(), &conn).expect("resolve");
+        let view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
         assert_eq!(view.overnight, None);
         let joined = view.anomaly_lines.join("\n");
         assert!(joined.contains("unclosed start"), "{joined}");
@@ -3515,7 +3688,7 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
     fn overnight_line_formats_over_24h() {
         let conn = test_db();
         punch(&conn, PunchKind::Start, yesterday(), t(0, 30));
-        let view = resolve(None, now_1330(), &conn).expect("resolve");
+        let view = resolve(None, &now_1330(), &conn).expect("resolve");
         assert!(render(&view).contains("(37h 00m so far,"));
 
         let mut hand = base_view();
@@ -3536,12 +3709,12 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
         let conn = test_db();
         punch(&conn, PunchKind::Start, yesterday(), t(22, 0));
         for arg in ["-1", "2026-02-11"] {
-            let view = resolve(Some(arg), now_1330(), &conn).expect("resolve");
+            let view = resolve(Some(arg), &now_1330(), &conn).expect("resolve");
             assert_eq!(view.overnight, None, "{arg}");
             let out = render(&view);
             assert!(!out.contains("so far, started yesterday"), "{out}");
         }
-        let out = render(&resolve(Some("-1"), now_1330(), &conn).expect("resolve"));
+        let out = render(&resolve(Some("-1"), &now_1330(), &conn).expect("resolve"));
         assert!(
             out.contains("ongoing - duration as of right now, not a running total"),
             "{out}"

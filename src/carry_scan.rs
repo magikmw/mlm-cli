@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 use crate::anomalies;
 use crate::date::WeekId;
@@ -21,12 +23,13 @@ use crate::render::CarryMarker;
 pub fn carry_marker(
     history: &History,
     shown: WeekId,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> Option<CarryMarker> {
     let earliest = history.earliest_date?;
-    let last = shown.start().pred_opt()?;
-    let weeks = anomalous_weeks(history, earliest, last, today, now_utc);
+    let last = shown.start().yesterday().ok()?;
+    let weeks = anomalous_weeks(history, earliest, last, today, now_utc, tz);
     let oldest = *weeks.first()?;
     Some(CarryMarker {
         weeks: weeks.len(),
@@ -38,15 +41,16 @@ pub fn carry_marker(
 /// ascending order, so a week already flagged skips its remaining dates.
 fn anomalous_weeks(
     history: &History,
-    from: NaiveDate,
-    to: NaiveDate,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    from: Date,
+    to: Date,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> BTreeSet<WeekId> {
     let mut weeks = BTreeSet::new();
     for date in history.buckets.dates_in(from, to) {
         let week = WeekId::from_date(date);
-        if !weeks.contains(&week) && date_is_anomalous(history, date, today, now_utc) {
+        if !weeks.contains(&week) && date_is_anomalous(history, date, today, now_utc, tz) {
             weeks.insert(week);
         }
     }
@@ -56,11 +60,12 @@ fn anomalous_weeks(
 /// The predicate a `mlm week` row uses for its `[!]`.
 fn date_is_anomalous(
     history: &History,
-    date: NaiveDate,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    date: Date,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> bool {
-    anomalies::date_facts(&history.buckets.trio(date), date, today, now_utc).has_any()
+    anomalies::date_facts(&history.buckets.trio(date), date, today, now_utc, tz).has_any()
 }
 
 #[cfg(test)]
@@ -69,23 +74,24 @@ mod tests {
     use crate::anomalies;
     use crate::history::PunchBuckets;
     use crate::storage::{Punch, PunchKind, punch_from_local};
+    use crate::test_support::ts;
     use crate::week::WeekLedger;
-    use chrono::{NaiveTime, TimeZone};
+    use jiff::civil;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
     fn wk(y: i32, w: u32) -> WeekId {
         WeekId::new(y, w, "t").expect("test fixture is a real ISO week")
     }
 
-    fn p(id: i64, kind: PunchKind, date: NaiveDate, hhmm: (u32, u32)) -> Punch {
-        let time = NaiveTime::from_hms_opt(hhmm.0, hhmm.1, 0).expect("real time");
-        punch_from_local(id, kind, date, time, &Utc).expect("punch")
+    fn p(id: i64, kind: PunchKind, date: Date, hhmm: (u32, u32)) -> Punch {
+        let time = civil::time(hhmm.0 as i8, hhmm.1 as i8, 0, 0);
+        punch_from_local(id, kind, date, time, &TimeZone::UTC).expect("punch")
     }
 
-    fn history_of(punches: &[Punch], earliest: Option<NaiveDate>) -> History {
+    fn history_of(punches: &[Punch], earliest: Option<Date>) -> History {
         History {
             ledger: WeekLedger::new(),
             buckets: PunchBuckets::from_punches(punches),
@@ -94,17 +100,23 @@ mod tests {
         }
     }
 
-    fn today() -> NaiveDate {
+    fn today() -> Date {
         d(2026, 2, 12)
     }
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 2, 12, 18, 0, 0).unwrap()
+    fn now() -> Timestamp {
+        ts(2026, 2, 12, 18, 0, 0)
     }
 
     fn scan(punches: &[Punch], shown: WeekId) -> Option<CarryMarker> {
         let earliest = punches.iter().map(|x| x.date).min();
-        carry_marker(&history_of(punches, earliest), shown, today(), now())
+        carry_marker(
+            &history_of(punches, earliest),
+            shown,
+            today(),
+            now(),
+            &TimeZone::UTC,
+        )
     }
 
     fn one(weeks: usize, y: i32, w: u32) -> Option<CarryMarker> {
@@ -115,14 +127,14 @@ mod tests {
     }
 
     /// Two starts on one date (E7).
-    fn e7(date: NaiveDate) -> Vec<Punch> {
+    fn e7(date: Date) -> Vec<Punch> {
         vec![
             p(1, PunchKind::Start, date, (9, 0)),
             p(2, PunchKind::Start, date, (11, 0)),
         ]
     }
 
-    fn clean(date: NaiveDate) -> Vec<Punch> {
+    fn clean(date: Date) -> Vec<Punch> {
         vec![
             p(1, PunchKind::Start, date, (9, 0)),
             p(2, PunchKind::End, date, (17, 0)),
@@ -142,13 +154,19 @@ mod tests {
     #[test]
     fn empty_history_gives_none() {
         let h = history_of(&[], None);
-        assert_eq!(carry_marker(&h, wk(2026, 7), today(), now()), None);
+        assert_eq!(
+            carry_marker(&h, wk(2026, 7), today(), now(), &TimeZone::UTC),
+            None
+        );
     }
 
     #[test]
     fn notes_only_earlier_week_gives_none() {
         let h = history_of(&[], Some(d(2026, 1, 5)));
-        assert_eq!(carry_marker(&h, wk(2026, 7), today(), now()), None);
+        assert_eq!(
+            carry_marker(&h, wk(2026, 7), today(), now(), &TimeZone::UTC),
+            None
+        );
     }
 
     #[test]
@@ -196,7 +214,7 @@ mod tests {
     }
 
     /// Nested closed stints on one date, so overlap is the only anomaly.
-    fn overlap_only(date: NaiveDate) -> Vec<Punch> {
+    fn overlap_only(date: Date) -> Vec<Punch> {
         vec![
             p(1, PunchKind::Start, date, (9, 0)),
             p(2, PunchKind::End, date, (12, 0)),
@@ -232,7 +250,7 @@ mod tests {
         ];
         let h = history_of(&v, Some(d(2026, 1, 27)));
         let date = d(2026, 1, 28);
-        let facts = anomalies::date_facts(&h.buckets.trio(date), date, date, now());
+        let facts = anomalies::date_facts(&h.buckets.trio(date), date, date, now(), &TimeZone::UTC);
         assert!(facts.has_any());
     }
 
@@ -246,9 +264,10 @@ mod tests {
             .buckets
             .dates_in(d(2026, 1, 1), d(2026, 1, 31))
             .any(|date| {
-                anomalies::date_facts(&h.buckets.trio(date), date, today(), now()).has_any()
+                anomalies::date_facts(&h.buckets.trio(date), date, today(), now(), &TimeZone::UTC)
+                    .has_any()
             });
-        let got = carry_marker(&h, wk(2026, 5), today(), now());
+        let got = carry_marker(&h, wk(2026, 5), today(), now(), &TimeZone::UTC);
         assert_eq!(got.is_some(), any);
         assert_eq!(got, one(2, 2026, 3));
     }

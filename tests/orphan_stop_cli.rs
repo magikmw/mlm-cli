@@ -7,7 +7,9 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-use chrono::{Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 use mlm::date::{format_date, format_date_with_weekday};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -17,6 +19,7 @@ fn mlm_utc(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .output()
         .expect("failed to run mlm binary")
 }
@@ -29,12 +32,12 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
-fn today() -> NaiveDate {
-    Utc::now().date_naive()
+fn today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
 }
 
-fn days_ago(n: i64) -> NaiveDate {
-    today() - Duration::days(n)
+fn days_ago(n: i64) -> Date {
+    today() - Span::new().days(n)
 }
 
 /// Creates the schema by running one read-only command.
@@ -46,7 +49,7 @@ fn boot() -> (TempDir, std::path::PathBuf) {
     (dir, db)
 }
 
-fn seed(db: &Path, date: NaiveDate, hhmm: &str, kind: &str) {
+fn seed(db: &Path, date: Date, hhmm: &str, kind: &str) {
     let conn = Connection::open(db).expect("open db");
     conn.execute(
         "INSERT INTO punches (at_utc, \"date\", kind) VALUES (?1, ?2, ?3)",
@@ -73,7 +76,7 @@ fn assert_stop(o: &Output, expected_stderr: &str) {
 
 /// Contract 1's block, restated here so a drift in the shared hint lines
 /// fails this file.
-fn block(date: NaiveDate, hhmm: &str) -> String {
+fn block(date: Date, hhmm: &str) -> String {
     let d = format_date(date);
     format!(
         "warning: orphaned end on {} at {hhmm} (no matching start)\n    fix: mlm start HH:MM --date {d}  (a time before {hhmm})\n     or: mlm delete punch --date {d}  (lists punches; rerun with the end's number)\n",
@@ -168,7 +171,7 @@ fn stop_hint_lines_match_status_page() {
 
 /// The stored end's date and `HH:MM`, so the bare-`stop` test never
 /// races the clock.
-fn stored_end(db: &Path) -> (NaiveDate, String) {
+fn stored_end(db: &Path) -> (Date, String) {
     let conn = Connection::open(db).expect("open db");
     let (date, at_utc): (String, String) = conn
         .query_row(
@@ -177,7 +180,7 @@ fn stored_end(db: &Path) -> (NaiveDate, String) {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .expect("one stored end");
-    let date = NaiveDate::parse_from_str(&date, "%Y-%m-%d").expect("stored date");
+    let date = Date::strptime("%Y-%m-%d", &date).expect("stored date");
     (date, at_utc[11..16].to_string())
 }
 

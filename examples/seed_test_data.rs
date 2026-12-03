@@ -23,7 +23,9 @@
 
 use std::path::PathBuf;
 
-use chrono::{Datelike, Duration, Local, NaiveTime};
+use jiff::civil::{Date, Time, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
 use mlm::date::WeekId;
 use mlm::storage::{self, PunchKind};
 use mlm::{db, week_target};
@@ -93,7 +95,7 @@ struct Args {
 
 fn parse_args() -> anyhow::Result<Args> {
     let mut weeks: i64 = 3;
-    let mut seed: u64 = Local::now().timestamp() as u64;
+    let mut seed: u64 = Timestamp::now().as_second() as u64;
     let mut db_path: Option<PathBuf> = None;
 
     let mut args = std::env::args().skip(1);
@@ -126,10 +128,11 @@ struct DayOutcome {
 fn seed_day(
     conn: &Connection,
     rng: &mut Rng,
-    date: chrono::NaiveDate,
+    date: Date,
+    tz: &TimeZone,
     is_today: bool,
-    now_time: NaiveTime,
-    now_utc: chrono::DateTime<chrono::Utc>,
+    now_time: Time,
+    now_utc: Timestamp,
 ) -> anyhow::Result<DayOutcome> {
     let mut outcome = DayOutcome {
         punches: 0,
@@ -138,7 +141,7 @@ fn seed_day(
         anomaly: None,
     };
 
-    let is_weekend = matches!(date.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun);
+    let is_weekend = matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday);
 
     // Roughly: weekdays are worked unless a rolled "day off", a rare
     // weekend session happens, and today is truncated at "now" if
@@ -153,10 +156,10 @@ fn seed_day(
         let (stints, left_open) = plausible_stints(rng, is_today, now_time);
         outcome.left_open = left_open;
         for (start, end) in &stints {
-            storage::insert_punch(conn, PunchKind::Start, date, *start, &Local)?;
+            storage::insert_punch(conn, PunchKind::Start, date, *start, tz)?;
             outcome.punches += 1;
             if let Some(end) = end {
-                storage::insert_punch(conn, PunchKind::End, date, *end, &Local)?;
+                storage::insert_punch(conn, PunchKind::End, date, *end, tz)?;
                 outcome.punches += 1;
             }
         }
@@ -178,8 +181,9 @@ fn seed_day(
     // single stray trailing `start`, which SPEC.md treats as an
     // ordinary open stint, not an anomaly, on its own.
     if !is_today && rng.chance(0.05) {
-        let stray_time = NaiveTime::from_hms_opt(rng.range(20, 22) as u32, 0, 0).unwrap();
-        storage::insert_punch(conn, PunchKind::End, date, stray_time, &Local)?;
+        let stray_time =
+            Time::new(rng.range(20, 22) as i8, 0, 0, 0).expect("hour 20-22 is a real time");
+        storage::insert_punch(conn, PunchKind::End, date, stray_time, tz)?;
         outcome.punches += 1;
         outcome.anomaly = Some(format!(
             "  {date}: injected an orphaned `end` at {stray_time} (flagged anomaly)"
@@ -208,10 +212,12 @@ fn main() -> anyhow::Result<()> {
     let conn = db::connect_at(&path)?;
     let mut rng = Rng::new(seed);
 
-    let today = Local::now().date_naive();
-    let now_time = Local::now().time();
-    let now_utc = Local::now().with_timezone(&chrono::Utc);
-    let first_day = today - Duration::days(weeks * 7 - 1);
+    let tz = mlm::zone::resolve()?;
+    let now_utc = Timestamp::now();
+    let local_now = tz.to_datetime(now_utc);
+    let today = local_now.date();
+    let now_time = local_now.time();
+    let first_day = today.checked_sub(Span::new().days(weeks * 7 - 1))?;
 
     println!("seeding {weeks} week(s) into {}", path.display());
     println!("seed: {seed} (pass --seed {seed} to reproduce this exact run)");
@@ -224,7 +230,7 @@ fn main() -> anyhow::Result<()> {
 
     let mut date = first_day;
     while date <= today {
-        let outcome = seed_day(&conn, &mut rng, date, date == today, now_time, now_utc)?;
+        let outcome = seed_day(&conn, &mut rng, date, &tz, date == today, now_time, now_utc)?;
         punch_count += outcome.punches;
         note_count += outcome.notes;
         if outcome.left_open {
@@ -232,7 +238,7 @@ fn main() -> anyhow::Result<()> {
         }
         anomaly_notes.extend(outcome.anomaly);
 
-        date += Duration::days(1);
+        date = date.tomorrow()?;
     }
 
     // Override the first covered week's target, so `week`'s target
@@ -264,14 +270,11 @@ fn main() -> anyhow::Result<()> {
 /// One day's worth of stints: usually one continuous block, sometimes
 /// split by a lunch break. `is_today` truncates everything at `now` (no
 /// future punches) and may leave the day's last stint open.
-fn plausible_stints(
-    rng: &mut Rng,
-    is_today: bool,
-    now: NaiveTime,
-) -> (Vec<(NaiveTime, Option<NaiveTime>)>, bool) {
+fn plausible_stints(rng: &mut Rng, is_today: bool, now: Time) -> (Vec<(Time, Option<Time>)>, bool) {
     let start_hour = rng.range(7, 9);
     let start_minute = rng.range(0, 59);
-    let start = NaiveTime::from_hms_opt(start_hour as u32, start_minute as u32, 0).unwrap();
+    let start = Time::new(start_hour as i8, start_minute as i8, 0, 0)
+        .expect("seeded start hour and minute are a real time");
 
     let total_minutes = rng.range(390, 540); // 6.5h .. 9h
     let split_lunch = rng.chance(0.4);
@@ -284,9 +287,9 @@ fn plausible_stints(
         let lunch_gap = rng.range(30, 60);
         let afternoon = (total_minutes - morning).max(60);
 
-        let morning_end = start + Duration::minutes(morning);
-        let afternoon_start = morning_end + Duration::minutes(lunch_gap);
-        let afternoon_end = afternoon_start + Duration::minutes(afternoon);
+        let morning_end = start.wrapping_add(SignedDuration::from_mins(morning));
+        let afternoon_start = morning_end.wrapping_add(SignedDuration::from_mins(lunch_gap));
+        let afternoon_end = afternoon_start.wrapping_add(SignedDuration::from_mins(afternoon));
 
         if is_today && start >= now {
             // Can't have plausibly started yet today; skip entirely.
@@ -307,7 +310,7 @@ fn plausible_stints(
             stints.push((afternoon_start, Some(afternoon_end)));
         }
     } else {
-        let end = start + Duration::minutes(total_minutes);
+        let end = start.wrapping_add(SignedDuration::from_mins(total_minutes));
         if is_today && start >= now {
             return (Vec::new(), false);
         }

@@ -21,7 +21,9 @@
 
 use std::io::Write;
 
-use chrono::{DateTime, Local, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 use rusqlite::Connection;
 
 use crate::anomalies;
@@ -90,7 +92,7 @@ pub struct WeekView {
     /// Monday case: the overnight stint's date when the shown week contains
     /// today and that date is in the previous week. Names Sunday in the
     /// `[i]` footer slot because no row of this week is marked.
-    pub overnight_last_week: Option<NaiveDate>,
+    pub overnight_last_week: Option<Date>,
 }
 
 /// The §7.2/§7.3 layout, byte-exact. Pure: no I/O, no clock.
@@ -215,17 +217,18 @@ fn push_totals(out: &mut String, view: &WeekView) {
 /// Anomalies go through `anomalies::build_facts` exclusively, never
 /// `day.has_anomaly()`/`day.anomalies()` directly.
 fn build_rows_from(
-    dates: [NaiveDate; 7],
+    dates: [Date; 7],
     buckets: &PunchBuckets,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
-    overnight: Option<NaiveDate>,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
+    overnight: Option<Date>,
 ) -> [WeekRow; 7] {
     std::array::from_fn(|i| {
         let date = dates[i];
         let trio = buckets.trio(date);
         let ctx = anomalies::classify_context(&trio, now_utc);
-        let facts = anomalies::build_facts(&ctx, &trio, date, today, now_utc);
+        let facts = anomalies::build_facts(&ctx, &trio, date, today, now_utc, tz);
         let is_today = date == today;
         WeekRow {
             weekday_abbrev: WEEKDAY_ABBREVS[i],
@@ -242,14 +245,15 @@ fn build_rows_from(
 
 #[cfg(test)]
 fn build_rows(
-    dates: [NaiveDate; 7],
+    dates: [Date; 7],
     punches: &[crate::storage::Punch],
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> [WeekRow; 7] {
     let buckets = PunchBuckets::from_punches(punches);
-    let overnight = lookback::overnight_stint(&buckets, today, now_utc).map(|o| o.date);
-    build_rows_from(dates, &buckets, today, now_utc, overnight)
+    let overnight = lookback::overnight_stint(&buckets, today, now_utc, tz).map(|o| o.date);
+    build_rows_from(dates, &buckets, today, now_utc, tz, overnight)
 }
 
 /// Build the full `WeekView` for `week`, with no notes attached. Every
@@ -258,17 +262,25 @@ fn build_rows(
 pub fn build_week_view(
     conn: &Connection,
     week: WeekId,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
 ) -> anyhow::Result<WeekView> {
-    let today = now.date_naive();
-    let now_utc = now.with_timezone(&Utc);
+    let tz = now.time_zone();
+    let today = now.date();
+    let now_utc = now.timestamp();
     let (start, end) = week.span();
 
     let history = history::load_history(conn, week, today, now_utc)?;
-    let overnight = lookback::overnight_stint(&history.buckets, today, now_utc).map(|o| o.date);
-    let rows = build_rows_from(week.dates(), &history.buckets, today, now_utc, overnight);
+    let overnight = lookback::overnight_stint(&history.buckets, today, now_utc, tz).map(|o| o.date);
+    let rows = build_rows_from(
+        week.dates(),
+        &history.buckets,
+        today,
+        now_utc,
+        tz,
+        overnight,
+    );
     let acct = history.accounting(week);
-    let carry_marker = carry_scan::carry_marker(&history, week, today, now_utc);
+    let carry_marker = carry_scan::carry_marker(&history, week, today, now_utc, tz);
 
     Ok(WeekView {
         week_id_display: week.to_string(),
@@ -286,19 +298,15 @@ pub fn build_week_view(
 }
 
 /// The overnight date when the shown week holds today but not that date.
-fn monday_overnight(
-    week: WeekId,
-    today: NaiveDate,
-    overnight: Option<NaiveDate>,
-) -> Option<NaiveDate> {
+fn monday_overnight(week: WeekId, today: Date, overnight: Option<Date>) -> Option<Date> {
     let (start, end) = week.span();
-    let holds = |d: NaiveDate| (start..=end).contains(&d);
+    let holds = |d: Date| (start..=end).contains(&d);
     overnight.filter(|&d| holds(today) && !holds(d))
 }
 
 /// Puts each note's body on the row whose date it carries, keeping the
 /// order of `notes`. A note dated outside `dates` is dropped.
-fn attach_notes(rows: &mut [WeekRow; 7], dates: [NaiveDate; 7], notes: Vec<Note>) {
+fn attach_notes(rows: &mut [WeekRow; 7], dates: [Date; 7], notes: Vec<Note>) {
     for note in notes {
         if let Some(i) = dates.iter().position(|d| *d == note.date) {
             rows[i].notes.push(note.body);
@@ -319,11 +327,11 @@ fn with_notes(conn: &Connection, view: &mut WeekView, week: WeekId) -> anyhow::R
 /// `week_target::run`, dispatched separately by `main`).
 pub fn run<W: Write>(
     conn: &Connection,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
     args: &WeekArgs,
     out: &mut W,
 ) -> anyhow::Result<()> {
-    let today = now.date_naive();
+    let today = now.date();
     let week = match &args.week_id {
         Some(s) => parse_week_id(s, today)?,
         None => WeekId::current(today),
@@ -342,24 +350,24 @@ mod tests {
     use super::*;
     use crate::db;
     use crate::storage::{self, Punch, PunchKind, punch_from_local};
+    use crate::test_support::{ts, zdt, zdt_utc};
     use crate::week::WeekData;
     use crate::week_target;
-    use chrono::{NaiveTime, TimeZone};
-    use chrono_tz::UTC as TZ_UTC;
+    use jiff::civil::Time;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).expect("test fixture is a real time")
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).expect("test fixture is a real time")
     }
 
     fn wk(y: i32, w: u32) -> WeekId {
         WeekId::new(y, w, "test").expect("test fixture is a real ISO week")
     }
 
-    fn row(weekday: &'static str, date: NaiveDate, minutes: i64) -> WeekRow {
+    fn row(weekday: &'static str, date: Date, minutes: i64) -> WeekRow {
         WeekRow {
             weekday_abbrev: weekday,
             date_display: format_date(date),
@@ -801,22 +809,29 @@ Target:        40h 00m
 
     // ---- Group B: rollup construction ----
 
-    fn week_dates() -> [NaiveDate; 7] {
+    fn week_dates() -> [Date; 7] {
         wk(2026, 7).dates()
     }
 
-    fn punch(id: i64, date: NaiveDate, hhmm: (u32, u32), kind: PunchKind) -> Punch {
-        punch_from_local(id, kind, date, t(hhmm.0, hhmm.1), &TZ_UTC).expect("valid fixture punch")
+    fn punch(id: i64, date: Date, hhmm: (u32, u32), kind: PunchKind) -> Punch {
+        punch_from_local(id, kind, date, t(hhmm.0, hhmm.1), &TimeZone::UTC)
+            .expect("valid fixture punch")
     }
 
-    fn now_utc(y: i32, m: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(y, m, d, h, mi, 0).unwrap()
+    fn now_utc(y: i32, m: u32, d: u32, h: u32, mi: u32) -> Timestamp {
+        ts(y, m, d, h, mi, 0)
     }
 
     // B1
     #[test]
     fn b1_seven_rows_always_zero_punches() {
-        let rows = build_rows(week_dates(), &[], d(2026, 2, 9), now_utc(2026, 2, 9, 12, 0));
+        let rows = build_rows(
+            week_dates(),
+            &[],
+            d(2026, 2, 9),
+            now_utc(2026, 2, 9, 12, 0),
+            &TimeZone::UTC,
+        );
         assert_eq!(rows.len(), 7);
         for r in &rows {
             assert_eq!(r.minutes, 0);
@@ -838,6 +853,7 @@ Target:        40h 00m
             &punches,
             d(2026, 2, 9),
             now_utc(2026, 2, 11, 1, 0),
+            &TimeZone::UTC,
         );
         let tue_row = &rows[1];
         let wed_row = &rows[2];
@@ -867,6 +883,7 @@ Target:        40h 00m
             &punches,
             d(2026, 2, 9),
             now_utc(2026, 2, 16, 1, 0),
+            &TimeZone::UTC,
         );
         assert_eq!(rows.len(), 7);
         let sun_row = &rows[6];
@@ -889,7 +906,13 @@ Target:        40h 00m
             punch(4, today, (17, 0), End),
             punch(5, today, (17, 45), Start),
         ];
-        let rows = build_rows(week_dates(), &punches, today, now_utc(2026, 2, 12, 18, 0));
+        let rows = build_rows(
+            week_dates(),
+            &punches,
+            today,
+            now_utc(2026, 2, 12, 18, 0),
+            &TimeZone::UTC,
+        );
         let thu = &rows[3];
         assert_eq!(thu.minutes, 180 + 240 + 15, "17:45 to 18:00 is live");
         assert!(thu.is_ongoing);
@@ -906,6 +929,7 @@ Target:        40h 00m
             &punches,
             d(2026, 2, 12),
             now_utc(2026, 2, 12, 18, 0),
+            &TimeZone::UTC,
         );
         assert_eq!(rows[2].minutes, 0);
         assert!(!rows[2].is_ongoing);
@@ -926,6 +950,7 @@ Target:        40h 00m
             &punches,
             d(2026, 2, 9),
             now_utc(2026, 2, 11, 19, 0),
+            &TimeZone::UTC,
         );
         let wed = &rows[2];
         assert_eq!(wed.minutes, 180);
@@ -945,6 +970,7 @@ Target:        40h 00m
             &punches,
             d(2026, 2, 12),
             now_utc(2026, 2, 12, 18, 0),
+            &TimeZone::UTC,
         );
         assert!(!rows[0].is_ongoing);
         assert_eq!(rows[0].minutes, 0);
@@ -959,7 +985,13 @@ Target:        40h 00m
             punch(1, today, (9, 0), Start),
             punch(2, today, (11, 0), Start),
         ];
-        let rows = build_rows(week_dates(), &punches, today, now_utc(2026, 2, 12, 12, 0));
+        let rows = build_rows(
+            week_dates(),
+            &punches,
+            today,
+            now_utc(2026, 2, 12, 12, 0),
+            &TimeZone::UTC,
+        );
         let thu = &rows[3];
         assert!(thu.has_anomaly);
         assert!(thu.is_ongoing);
@@ -977,6 +1009,7 @@ Target:        40h 00m
             &punches,
             d(2026, 2, 9),
             now_utc(2026, 2, 9, 12, 0),
+            &TimeZone::UTC,
         );
         assert_eq!(rows[0].minutes, 0);
         assert!(!rows[0].has_anomaly);
@@ -990,7 +1023,13 @@ Target:        40h 00m
         let today = d(2026, 2, 12); // Thu, week's own day-4
         let mon = week_dates()[0]; // 2026-02-09, age 3 from `today`
         let punches = vec![punch(1, mon, (9, 0), Start)];
-        let rows = build_rows(week_dates(), &punches, today, now_utc(2026, 2, 12, 18, 0));
+        let rows = build_rows(
+            week_dates(),
+            &punches,
+            today,
+            now_utc(2026, 2, 12, 18, 0),
+            &TimeZone::UTC,
+        );
         assert!(rows[0].has_anomaly, "stale open start at age 3 must mark");
         for (i, r) in rows.iter().enumerate().skip(1) {
             assert!(!r.has_anomaly, "unexpected anomaly on row {i}");
@@ -1005,7 +1044,13 @@ Target:        40h 00m
         let today = d(2026, 2, 12); // Thu
         let wed = week_dates()[2]; // 2026-02-11, age 1 from `today`
         let punches = vec![punch(1, wed, (9, 0), Start)];
-        let rows = build_rows(week_dates(), &punches, today, now_utc(2026, 2, 12, 18, 0));
+        let rows = build_rows(
+            week_dates(),
+            &punches,
+            today,
+            now_utc(2026, 2, 12, 18, 0),
+            &TimeZone::UTC,
+        );
         assert!(!rows[2].has_anomaly, "age 1 must not be marked stale");
     }
 
@@ -1030,6 +1075,7 @@ Target:        40h 00m
             &punches,
             d(2026, 2, 9),
             now_utc(2026, 2, 10, 14, 0),
+            &TimeZone::UTC,
         );
         assert!(rows[0].has_anomaly, "Monday's refused-join-with-next");
         assert!(rows[1].has_anomaly, "Tuesday's refused-join-with-previous");
@@ -1048,7 +1094,7 @@ Target:        40h 00m
     fn b13_refused_join_across_week_boundary_still_marks_boundary_row() {
         use PunchKind::{End, Start};
         let sun = week_dates()[6];
-        let next_mon = sun.succ_opt().unwrap();
+        let next_mon = sun.tomorrow().unwrap();
         let punches = vec![
             punch(1, sun, (23, 0), Start),
             punch(2, next_mon, (9, 0), Start),
@@ -1060,6 +1106,7 @@ Target:        40h 00m
             &punches,
             d(2026, 2, 9),
             now_utc(2026, 2, 16, 14, 0),
+            &TimeZone::UTC,
         );
         assert!(rows[6].has_anomaly, "Sunday's refused-join-with-next");
         for (i, r) in rows.iter().enumerate().take(6) {
@@ -1074,17 +1121,17 @@ Target:        40h 00m
         let conn = new_test_db();
         let week = wk(2026, 7);
         let dates = week.dates();
-        storage::insert_punch(&conn, Start, dates[0], t(9, 0), &TZ_UTC).unwrap();
-        storage::insert_punch(&conn, End, dates[0], t(17, 0), &TZ_UTC).unwrap();
-        storage::insert_punch(&conn, Start, dates[2], t(8, 0), &TZ_UTC).unwrap();
-        storage::insert_punch(&conn, End, dates[2], t(16, 30), &TZ_UTC).unwrap();
+        storage::insert_punch(&conn, Start, dates[0], t(9, 0), &TimeZone::UTC).unwrap();
+        storage::insert_punch(&conn, End, dates[0], t(17, 0), &TimeZone::UTC).unwrap();
+        storage::insert_punch(&conn, Start, dates[2], t(8, 0), &TimeZone::UTC).unwrap();
+        storage::insert_punch(&conn, End, dates[2], t(16, 30), &TimeZone::UTC).unwrap();
 
         // A running stint on Sunday, the current day: 18:00 to 20:00 live.
-        storage::insert_punch(&conn, Start, dates[6], t(18, 0), &TZ_UTC).unwrap();
+        storage::insert_punch(&conn, Start, dates[6], t(18, 0), &TimeZone::UTC).unwrap();
 
         let punches = storage::punches_in_range(&conn, dates[0], dates[6]).unwrap();
         let now = now_utc(2026, 2, 15, 20, 0);
-        let rows = build_rows(dates, &punches, d(2026, 2, 15), now);
+        let rows = build_rows(dates, &punches, d(2026, 2, 15), now, &TimeZone::UTC);
         let row_sum: i64 = rows.iter().map(|r| r.minutes).sum();
 
         let history = history::load_history(&conn, week, d(2026, 2, 15), now).unwrap();
@@ -1098,7 +1145,7 @@ Target:        40h 00m
     fn b8b_other_week_worked_gets_no_live() {
         use PunchKind::Start;
         let conn = new_test_db();
-        storage::insert_punch(&conn, Start, d(2026, 2, 15), t(18, 0), &TZ_UTC).unwrap();
+        storage::insert_punch(&conn, Start, d(2026, 2, 15), t(18, 0), &TimeZone::UTC).unwrap();
         let history = history::load_history(
             &conn,
             wk(2026, 8),
@@ -1116,7 +1163,7 @@ Target:        40h 00m
     fn build_week_view_errors_when_week_targets_is_unreadable() {
         let conn = new_test_db();
         conn.execute("DROP TABLE week_targets", []).unwrap();
-        let err = build_week_view(&conn, wk(2026, 7), fixed_now());
+        let err = build_week_view(&conn, wk(2026, 7), &fixed_now());
         assert!(err.is_err());
     }
 
@@ -1124,14 +1171,14 @@ Target:        40h 00m
     fn build_week_view_errors_when_notes_is_unreadable() {
         let conn = new_test_db();
         conn.execute("DROP TABLE notes", []).unwrap();
-        let err = build_week_view(&conn, wk(2026, 7), fixed_now());
+        let err = build_week_view(&conn, wk(2026, 7), &fixed_now());
         assert!(err.is_err());
     }
 
     #[test]
     fn build_week_view_has_no_carry_marker_while_the_scan_is_a_stub() {
         let conn = new_test_db();
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         assert_eq!(view.carry_marker, None);
     }
 
@@ -1143,8 +1190,8 @@ Target:        40h 00m
         conn
     }
 
-    fn fixed_now() -> DateTime<Local> {
-        Local.with_ymd_and_hms(2026, 2, 12, 18, 0, 0).unwrap()
+    fn fixed_now() -> ZonedDateTime {
+        zdt_utc(2026, 2, 12, 18, 0, 0)
     }
 
     type HourMinute = (u32, u32);
@@ -1157,9 +1204,16 @@ Target:        40h 00m
     ) {
         let date = week.dates()[day_index];
         for (start, end) in spans {
-            storage::insert_punch(conn, PunchKind::Start, date, t(start.0, start.1), &TZ_UTC)
+            storage::insert_punch(
+                conn,
+                PunchKind::Start,
+                date,
+                t(start.0, start.1),
+                &TimeZone::UTC,
+            )
+            .unwrap();
+            storage::insert_punch(conn, PunchKind::End, date, t(end.0, end.1), &TimeZone::UTC)
                 .unwrap();
-            storage::insert_punch(conn, PunchKind::End, date, t(end.0, end.1), &TZ_UTC).unwrap();
         }
     }
 
@@ -1167,12 +1221,8 @@ Target:        40h 00m
     #[test]
     fn c1_no_week_id_defaults_to_current_week() {
         let conn = new_test_db();
-        let view = build_week_view(
-            &conn,
-            WeekId::current(fixed_now().date_naive()),
-            fixed_now(),
-        )
-        .unwrap();
+        let view =
+            build_week_view(&conn, WeekId::current(fixed_now().date()), &fixed_now()).unwrap();
         assert_eq!(view.week_id_display, "2026-07");
         let out = render_week(&view);
         assert!(out.starts_with("Week 2026-07 (2026-02-09 - 2026-02-15)\n"));
@@ -1182,10 +1232,10 @@ Target:        40h 00m
     #[test]
     fn c2_bare_week_number_defaults_to_current_year() {
         let conn = new_test_db();
-        let by_bare = parse_week_id("7", fixed_now().date_naive()).unwrap();
-        let by_full = parse_week_id("2026-07", fixed_now().date_naive()).unwrap();
+        let by_bare = parse_week_id("7", fixed_now().date()).unwrap();
+        let by_full = parse_week_id("2026-07", fixed_now().date()).unwrap();
         assert_eq!(by_bare, by_full);
-        let view = build_week_view(&conn, by_bare, fixed_now()).unwrap();
+        let view = build_week_view(&conn, by_bare, &fixed_now()).unwrap();
         assert_eq!(view.week_id_display, "2026-07");
     }
 
@@ -1193,10 +1243,10 @@ Target:        40h 00m
     #[test]
     fn c3_unpadded_full_id_matches_padded() {
         let conn = new_test_db();
-        let a = parse_week_id("2026-7", fixed_now().date_naive()).unwrap();
-        let b = parse_week_id("2026-07", fixed_now().date_naive()).unwrap();
-        let view_a = build_week_view(&conn, a, fixed_now()).unwrap();
-        let view_b = build_week_view(&conn, b, fixed_now()).unwrap();
+        let a = parse_week_id("2026-7", fixed_now().date()).unwrap();
+        let b = parse_week_id("2026-07", fixed_now().date()).unwrap();
+        let view_a = build_week_view(&conn, a, &fixed_now()).unwrap();
+        let view_b = build_week_view(&conn, b, &fixed_now()).unwrap();
         assert_eq!(render_week(&view_a), render_week(&view_b));
     }
 
@@ -1211,7 +1261,7 @@ Target:        40h 00m
                 week_id: Some(bad.to_string()),
                 notes: false,
             };
-            let result = run(&conn, today, &args, &mut std::io::sink());
+            let result = run(&conn, &today, &args, &mut std::io::sink());
             assert!(result.is_err(), "expected error for {bad}");
         }
     }
@@ -1220,7 +1270,7 @@ Target:        40h 00m
     #[test]
     fn c5_default_target_end_to_end() {
         let conn = new_test_db();
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         assert_eq!(view.target_minutes, 2400);
     }
 
@@ -1229,7 +1279,7 @@ Target:        40h 00m
     fn c6_target_override_end_to_end() {
         let conn = new_test_db();
         week_target::set_week_target(&conn, &wk(2026, 7), 2010).unwrap();
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         assert_eq!(view.target_minutes, 2010);
         let out = render_week(&view);
         assert!(out.contains("Target:        33h 30m"));
@@ -1240,7 +1290,7 @@ Target:        40h 00m
     fn c7_never_touched_week_carries_forward() {
         let conn = new_test_db();
         seed_week(&conn, wk(2026, 1), &[((9, 0), (17, 0))], 0);
-        let view = build_week_view(&conn, wk(2026, 6), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 6), &fixed_now()).unwrap();
         for r in &view.rows {
             assert_eq!(r.minutes, 0);
         }
@@ -1261,13 +1311,13 @@ Target:        40h 00m
         // week N+1 (2026-02) intentionally empty
         seed_week(&conn, wk(2026, 3), &[((9, 0), (17, 0))], 0); // week N+2
 
-        let view_n1 = build_week_view(&conn, wk(2026, 2), fixed_now()).unwrap();
+        let view_n1 = build_week_view(&conn, wk(2026, 2), &fixed_now()).unwrap();
         for r in &view_n1.rows {
             assert_eq!(r.minutes, 0);
         }
         assert_eq!(view_n1.carry_in_minutes, -(2400 - 480));
 
-        let view_n2 = build_week_view(&conn, wk(2026, 3), fixed_now()).unwrap();
+        let view_n2 = build_week_view(&conn, wk(2026, 3), &fixed_now()).unwrap();
         // Full deficit of the idle week N+1 must be visible: carry_in of
         // N+2 is week N+1's own carry_out, not a naive skip.
         assert_eq!(view_n2.carry_in_minutes, view_n1.carry_in_minutes - 2400);
@@ -1279,18 +1329,18 @@ Target:        40h 00m
         let conn = new_test_db();
         let week = wk(2026, 7);
         let wed = week.dates()[2];
-        storage::insert_punch(&conn, PunchKind::End, wed, t(18, 0), &TZ_UTC).unwrap();
+        storage::insert_punch(&conn, PunchKind::End, wed, t(18, 0), &TimeZone::UTC).unwrap();
 
         let args = WeekArgs {
             action: None,
             week_id: Some("2026-07".to_string()),
             notes: false,
         };
-        let result = run(&conn, fixed_now(), &args, &mut std::io::sink());
+        let result = run(&conn, &fixed_now(), &args, &mut std::io::sink());
         assert!(result.is_ok());
         assert_eq!(crate::exit_code(&result), 0);
 
-        let view = build_week_view(&conn, week, fixed_now()).unwrap();
+        let view = build_week_view(&conn, week, &fixed_now()).unwrap();
         assert!(view.rows[2].has_anomaly);
         for (i, r) in view.rows.iter().enumerate() {
             if i != 2 {
@@ -1310,12 +1360,11 @@ Target:        40h 00m
         let week8 = wk(2026, 8); // Mon 2026-02-16 .. Sun 2026-02-22
         let sun = week7.dates()[6];
         let next_mon = week8.dates()[0];
-        storage::insert_punch(&conn, PunchKind::Start, sun, t(23, 0), &TZ_UTC).unwrap();
-        storage::insert_punch(&conn, PunchKind::End, next_mon, t(0, 20), &TZ_UTC).unwrap();
+        storage::insert_punch(&conn, PunchKind::Start, sun, t(23, 0), &TimeZone::UTC).unwrap();
+        storage::insert_punch(&conn, PunchKind::End, next_mon, t(0, 20), &TimeZone::UTC).unwrap();
 
         let now = now_utc(2026, 2, 16, 1, 0);
-        let view7 =
-            build_week_view(&conn, week7, Local.from_utc_datetime(&now.naive_utc())).unwrap();
+        let view7 = build_week_view(&conn, week7, &zdt(now, &TimeZone::UTC)).unwrap();
         assert_eq!(
             view7.rows[6].minutes, 80,
             "Sunday row carries the spliced minutes"
@@ -1323,8 +1372,7 @@ Target:        40h 00m
         assert!(!view7.rows[6].has_anomaly);
         assert_eq!(view7.worked_minutes, 80);
 
-        let view8 =
-            build_week_view(&conn, week8, Local.from_utc_datetime(&now.naive_utc())).unwrap();
+        let view8 = build_week_view(&conn, week8, &zdt(now, &TimeZone::UTC)).unwrap();
         assert_eq!(
             view8.rows[0].minutes, 0,
             "the spliced stint never lands on next Monday"
@@ -1353,20 +1401,48 @@ Target:        40h 00m
         // padding day immediately BEFORE the week's own span (outside
         // `week`'s own 7 dates, but inside the loader's widened fetch).
         // No splice involved.
-        let padding_before = dates[0].pred_opt().unwrap(); // 2026-02-08
-        storage::insert_punch(&conn, PunchKind::Start, padding_before, t(9, 0), &TZ_UTC).unwrap();
-        storage::insert_punch(&conn, PunchKind::End, padding_before, t(11, 0), &TZ_UTC).unwrap(); // 120m
+        let padding_before = dates[0].yesterday().unwrap(); // 2026-02-08
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            padding_before,
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .unwrap();
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            padding_before,
+            t(11, 0),
+            &TimeZone::UTC,
+        )
+        .unwrap(); // 120m
 
         // Same on the padding day immediately AFTER the week's span.
-        let padding_after = dates[6].succ_opt().unwrap(); // 2026-02-16
-        storage::insert_punch(&conn, PunchKind::Start, padding_after, t(9, 0), &TZ_UTC).unwrap();
-        storage::insert_punch(&conn, PunchKind::End, padding_after, t(10, 30), &TZ_UTC).unwrap(); // 90m
+        let padding_after = dates[6].tomorrow().unwrap(); // 2026-02-16
+        storage::insert_punch(
+            &conn,
+            PunchKind::Start,
+            padding_after,
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .unwrap();
+        storage::insert_punch(
+            &conn,
+            PunchKind::End,
+            padding_after,
+            t(10, 30),
+            &TimeZone::UTC,
+        )
+        .unwrap(); // 90m
 
         // One ordinary in-week stint too, so the assertion isn't just "0
         // in, 0 out" -- confirms the real week total is exactly the
         // in-week figure, neither padding day's minutes folded in.
-        storage::insert_punch(&conn, PunchKind::Start, dates[2], t(9, 0), &TZ_UTC).unwrap(); // Wed
-        storage::insert_punch(&conn, PunchKind::End, dates[2], t(17, 0), &TZ_UTC).unwrap(); // 480m
+        storage::insert_punch(&conn, PunchKind::Start, dates[2], t(9, 0), &TimeZone::UTC).unwrap(); // Wed
+        storage::insert_punch(&conn, PunchKind::End, dates[2], t(17, 0), &TimeZone::UTC).unwrap(); // 480m
 
         let now = now_utc(2026, 2, 15, 20, 0);
         let history = history::load_history(&conn, wk(2026, 8), d(2026, 2, 15), now).unwrap();
@@ -1394,13 +1470,13 @@ Target:        40h 00m
     #[test]
     fn c10_current_vs_closed_headline_end_to_end() {
         let conn = new_test_db();
-        let current = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let current = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         assert_eq!(
             current.headline,
             "32h 00m left to 32h 00m by end of Thursday"
         );
 
-        let closed = build_week_view(&conn, wk(2026, 6), fixed_now()).unwrap();
+        let closed = build_week_view(&conn, wk(2026, 6), &fixed_now()).unwrap();
         assert!(!closed.headline.contains("Thursday"));
         assert!(!closed.headline.contains("by end of"));
     }
@@ -1413,7 +1489,7 @@ Target:        40h 00m
         week_target::set_week_target(&conn, &wk(2026, 7), 5).unwrap();
         seed_week(&conn, wk(2026, 7), &[((9, 0), (17, 0))], 0);
 
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         // required = floor(5 / 5) * 4 = 4 minutes; fulfillment 480.
         assert_eq!(view.headline, "07h 56m over 00h 04m by end of Thursday");
 
@@ -1426,7 +1502,7 @@ Target:        40h 00m
     fn c12_plain_ascii_over_real_output() {
         let conn = new_test_db();
         seed_week(&conn, wk(2026, 1), &[((9, 0), (17, 0))], 0);
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         let out = render_week(&view);
         for b in out.bytes() {
             assert!(b == b'\n' || (0x20..=0x7E).contains(&b));
@@ -1435,8 +1511,8 @@ Target:        40h 00m
 
     // ---- point-in-time-week: live-inclusive current week ----
 
-    fn local_punch(conn: &Connection, kind: PunchKind, date: NaiveDate, time: NaiveTime) {
-        storage::insert_punch(conn, kind, date, time, &Local).unwrap();
+    fn local_punch(conn: &Connection, kind: PunchKind, date: Date, time: Time) {
+        storage::insert_punch(conn, kind, date, time, &TimeZone::UTC).unwrap();
     }
 
     /// Mon-Wed of 2026-07 plus Thursday's two closed stints (1755 minutes
@@ -1460,7 +1536,7 @@ Target:        40h 00m
     fn pit_current_week_counts_live_in_row_worked_and_fulfillment() {
         let conn = new_test_db();
         seed_running_thursday(&conn);
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         // 600 + 590 + 120 + (445 + 15 live).
         assert_eq!(view.worked_minutes, 1770);
         assert_eq!(view.fulfillment_minutes, 1770);
@@ -1486,8 +1562,8 @@ Target:        40h 00m
     fn pit_week_headline_matches_the_status_week_line_headline() {
         let conn = new_test_db();
         seed_running_thursday(&conn);
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
-        let status = crate::status::resolve(None, fixed_now(), &conn).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
+        let status = crate::status::resolve(None, &fixed_now(), &conn).unwrap();
         assert!(
             status.week_line.contains(&view.headline),
             "{} vs {}",
@@ -1500,7 +1576,7 @@ Target:        40h 00m
     fn pit_future_week_carry_in_includes_current_week_live() {
         let conn = new_test_db();
         seed_running_thursday(&conn);
-        let view = build_week_view(&conn, wk(2026, 8), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 8), &fixed_now()).unwrap();
         // fulfillment 1770 against a 2400 target carries -630.
         assert_eq!(view.carry_in_minutes, -630);
         assert_eq!(view.worked_minutes, 0);
@@ -1516,8 +1592,8 @@ Target:        40h 00m
             local_punch(conn, End, d(2026, 2, 3), t(17, 0));
         }
         local_punch(&with_live, Start, d(2026, 2, 12), t(17, 45));
-        let a = render_week(&build_week_view(&with_live, wk(2026, 6), fixed_now()).unwrap());
-        let b = render_week(&build_week_view(&without, wk(2026, 6), fixed_now()).unwrap());
+        let a = render_week(&build_week_view(&with_live, wk(2026, 6), &fixed_now()).unwrap());
+        let b = render_week(&build_week_view(&without, wk(2026, 6), &fixed_now()).unwrap());
         assert_eq!(a, b);
         assert!(a.contains("Total behind: "), "{a}");
         assert!(!a.contains("incl. ongoing"), "{a}");
@@ -1527,7 +1603,7 @@ Target:        40h 00m
     fn pit_yesterday_open_start_earns_no_live() {
         let conn = new_test_db();
         local_punch(&conn, PunchKind::Start, d(2026, 2, 11), t(20, 0));
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         assert_eq!(view.worked_minutes, 0);
         assert!(view.rows.iter().all(|r| !r.is_ongoing));
     }
@@ -1537,7 +1613,7 @@ Target:        40h 00m
         let conn = new_test_db();
         local_punch(&conn, PunchKind::Start, d(2026, 2, 12), t(17, 45));
         local_punch(&conn, PunchKind::End, d(2026, 2, 13), t(0, 30));
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         // The spliced stint (17:45 to 00:30) is completed time on Thursday.
         assert_eq!(view.rows[3].minutes, 405);
         assert!(!view.rows[3].is_ongoing);
@@ -1563,9 +1639,9 @@ Target:        40h 00m
         local_punch(&conn, Start, thu, t(13, 30));
         local_punch(&conn, End, thu, t(16, 55));
         local_punch(&conn, Start, thu, t(17, 25));
-        let now = Local.with_ymd_and_hms(2026, 10, 1, 18, 5, 0).unwrap();
+        let now = zdt_utc(2026, 10, 1, 18, 5, 0);
 
-        let view = build_week_view(&conn, wk(2026, 40), now).unwrap();
+        let view = build_week_view(&conn, wk(2026, 40), &now).unwrap();
         let want = "\
 Week 2026-40 (2026-09-28 - 2026-10-04)
 
@@ -1589,12 +1665,12 @@ Target:        40h 00m
 
     // ---- overnight stint marker ----
 
-    fn seed_at(conn: &Connection, kind: PunchKind, date: NaiveDate, h: u32, m: u32) {
-        storage::insert_punch(conn, kind, date, t(h, m), &Local).expect("insert");
+    fn seed_at(conn: &Connection, kind: PunchKind, date: Date, h: u32, m: u32) {
+        storage::insert_punch(conn, kind, date, t(h, m), &TimeZone::UTC).expect("insert");
     }
 
-    fn mon_0900() -> DateTime<Local> {
-        Local.with_ymd_and_hms(2026, 2, 16, 9, 0, 0).unwrap()
+    fn mon_0900() -> ZonedDateTime {
+        zdt_utc(2026, 2, 16, 9, 0, 0)
     }
 
     fn overnight_rows(view: &WeekView) -> Vec<usize> {
@@ -1605,7 +1681,7 @@ Target:        40h 00m
     fn build_week_view_marks_yesterday_row() {
         let conn = new_test_db();
         seed_at(&conn, PunchKind::Start, d(2026, 2, 11), 18, 2);
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         assert_eq!(overnight_rows(&view), vec![2]);
         assert_eq!(view.overnight_last_week, None);
         assert!(view.rows.iter().all(|r| !r.has_anomaly));
@@ -1620,7 +1696,7 @@ Target:        40h 00m
     fn past_week_by_id_marks_sunday_row() {
         let conn = new_test_db();
         seed_at(&conn, PunchKind::Start, d(2026, 2, 15), 22, 0);
-        let view = build_week_view(&conn, wk(2026, 7), mon_0900()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &mon_0900()).unwrap();
         assert_eq!(overnight_rows(&view), vec![6]);
         assert_eq!(view.overnight_last_week, None);
         let out = render_week(&view);
@@ -1651,12 +1727,12 @@ Target:        40h 00m
         for (i, seed) in fixtures.iter().enumerate() {
             let conn = new_test_db();
             seed(&conn);
-            let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+            let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
             assert!(view.rows.iter().all(|r| !r.has_overnight), "fixture {i}");
         }
         let conn = new_test_db();
         seed_at(&conn, PunchKind::Start, d(2026, 2, 10), 9, 0);
-        let view = build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
         assert!(view.rows[1].has_anomaly);
         let out = render_week(&view);
         assert!(out.contains("  Tue 2026-02-10   00h 00m  [!]\n"), "{out}");
@@ -1667,7 +1743,7 @@ Target:        40h 00m
     fn monday_current_week_uses_loaded_buckets() {
         let conn = new_test_db();
         seed_at(&conn, PunchKind::Start, d(2026, 2, 15), 22, 0);
-        let view = build_week_view(&conn, wk(2026, 8), mon_0900()).unwrap();
+        let view = build_week_view(&conn, wk(2026, 8), &mon_0900()).unwrap();
         assert_eq!(view.overnight_last_week, Some(d(2026, 2, 15)));
         assert!(overnight_rows(&view).is_empty());
     }
@@ -1676,7 +1752,7 @@ Target:        40h 00m
     fn monday_footer_names_sunday_once() {
         let conn = new_test_db();
         seed_at(&conn, PunchKind::Start, d(2026, 2, 15), 22, 0);
-        let out = render_week(&build_week_view(&conn, wk(2026, 8), mon_0900()).unwrap());
+        let out = render_week(&build_week_view(&conn, wk(2026, 8), &mon_0900()).unwrap());
         let line = "[i] open stint on Sun 2026-02-15 (last week): mlm status shows how to stop it";
         assert_eq!(out.matches(line).count(), 1, "{out}");
         assert_eq!(out.matches("[i] open stint").count(), 1, "{out}");
@@ -1693,8 +1769,8 @@ Target:        40h 00m
         }
         seed_at(&with, PunchKind::Start, d(2026, 2, 15), 22, 0);
         for week in [wk(2026, 6), wk(2026, 9)] {
-            let a = build_week_view(&with, week, mon_0900()).unwrap();
-            let b = build_week_view(&without, week, mon_0900()).unwrap();
+            let a = build_week_view(&with, week, &mon_0900()).unwrap();
+            let b = build_week_view(&without, week, &mon_0900()).unwrap();
             assert_eq!(render_week(&a), render_week(&b), "{week}");
             assert!(overnight_rows(&a).is_empty());
             assert_eq!(a.overnight_last_week, None);
@@ -1706,9 +1782,9 @@ Target:        40h 00m
         let conn = new_test_db();
         seed_at(&conn, PunchKind::End, d(2026, 2, 15), 8, 0);
         seed_at(&conn, PunchKind::Start, d(2026, 2, 15), 22, 0);
-        let current = build_week_view(&conn, wk(2026, 8), mon_0900()).unwrap();
+        let current = build_week_view(&conn, wk(2026, 8), &mon_0900()).unwrap();
         assert_eq!(current.overnight_last_week, Some(d(2026, 2, 15)));
-        let past = render_week(&build_week_view(&conn, wk(2026, 7), mon_0900()).unwrap());
+        let past = render_week(&build_week_view(&conn, wk(2026, 7), &mon_0900()).unwrap());
         assert!(
             past.contains("  Sun 2026-02-15   00h 00m  [!] [i]\n"),
             "{past}"
@@ -1783,8 +1859,8 @@ Target:        40h 00m
             seed_at(conn, PunchKind::End, d(2026, 2, 9), 17, 0);
         }
         seed_at(&with, PunchKind::Start, d(2026, 2, 11), 18, 2);
-        let a = build_week_view(&with, wk(2026, 7), fixed_now()).unwrap();
-        let b = build_week_view(&without, wk(2026, 7), fixed_now()).unwrap();
+        let a = build_week_view(&with, wk(2026, 7), &fixed_now()).unwrap();
+        let b = build_week_view(&without, wk(2026, 7), &fixed_now()).unwrap();
         for i in 0..7 {
             assert_eq!(a.rows[i].minutes, b.rows[i].minutes);
             assert_eq!(a.rows[i].is_ongoing, b.rows[i].is_ongoing);
@@ -1993,12 +2069,12 @@ Target:        40h 00m
         );
     }
 
-    fn note(id: i64, date: NaiveDate, body: &str) -> storage::Note {
+    fn note(id: i64, date: Date, body: &str) -> storage::Note {
         storage::Note {
             id,
             date,
             body: body.to_string(),
-            created_at_utc: Utc.with_ymd_and_hms(2026, 2, 9, 9, 0, 0).unwrap(),
+            created_at_utc: ts(2026, 2, 9, 9, 0, 0),
         }
     }
 
@@ -2006,7 +2082,7 @@ Target:        40h 00m
     fn attach_notes_by_date_in_order_and_drops_outside() {
         let dates = week_dates();
         let now = now_utc(2026, 2, 12, 18, 0);
-        let mut rows = build_rows(dates, &[], d(2026, 2, 12), now);
+        let mut rows = build_rows(dates, &[], d(2026, 2, 12), now, &TimeZone::UTC);
         let given = vec![
             note(1, dates[0], "a"),
             note(2, dates[0], "b"),
@@ -2030,20 +2106,20 @@ Target:        40h 00m
             week_id: Some("2026-07".into()),
             notes: true,
         };
-        assert!(run(&conn, fixed_now(), &args, &mut std::io::sink()).is_err());
+        assert!(run(&conn, &fixed_now(), &args, &mut std::io::sink()).is_err());
         args.notes = false;
-        assert!(run(&conn, fixed_now(), &args, &mut std::io::sink()).is_ok());
+        assert!(run(&conn, &fixed_now(), &args, &mut std::io::sink()).is_ok());
     }
 
     #[test]
     fn run_with_notes_attaches_through_storage() {
         let conn = new_test_db();
         let tue = d(2026, 2, 10);
-        let at = |h| Utc.with_ymd_and_hms(2026, 2, 10, h, 0, 0).unwrap();
+        let at = |h| ts(2026, 2, 10, h, 0, 0);
         storage::insert_note(&conn, tue, "second", at(15)).unwrap();
         storage::insert_note(&conn, tue, "first", at(10)).unwrap();
         let week = wk(2026, 7);
-        let mut view = build_week_view(&conn, week, fixed_now()).unwrap();
+        let mut view = build_week_view(&conn, week, &fixed_now()).unwrap();
         assert!(view.rows.iter().all(|r| r.notes.is_empty()));
         with_notes(&conn, &mut view, week).unwrap();
         assert_eq!(view.rows[1].notes, notes(&["first", "second"]));
@@ -2058,7 +2134,7 @@ Target:        40h 00m
             week_id: Some("2026-07".into()),
             notes: true,
         };
-        assert!(run(&conn, fixed_now(), &args, &mut std::io::sink()).is_ok());
+        assert!(run(&conn, &fixed_now(), &args, &mut std::io::sink()).is_ok());
     }
 
     #[test]
@@ -2070,12 +2146,12 @@ Target:        40h 00m
             notes: false,
         };
         let mut out = Vec::new();
-        run(&conn, fixed_now(), &args, &mut out).unwrap();
-        let expected = render_week(&build_week_view(&conn, wk(2026, 7), fixed_now()).unwrap());
+        run(&conn, &fixed_now(), &args, &mut out).unwrap();
+        let expected = render_week(&build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap());
         assert_eq!(String::from_utf8(out).unwrap(), expected);
 
         let mut full: &mut [u8] = &mut [];
-        let err = run(&conn, fixed_now(), &args, &mut full).unwrap_err();
+        let err = run(&conn, &fixed_now(), &args, &mut full).unwrap_err();
         assert!(err.downcast_ref::<crate::OutputError>().is_some());
     }
 }

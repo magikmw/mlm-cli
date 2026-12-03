@@ -4,7 +4,9 @@
 //! stderr forms. Today's `status` page and `mlm start` both read it, so
 //! the two can never disagree about what counts as a lookback date.
 
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveTime, Utc};
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp};
 use rusqlite::Connection;
 
 use crate::anomalies;
@@ -24,7 +26,7 @@ const MAX_AGE_DAYS: i64 = 14;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LookbackFinding {
     /// The window date (age 1-14) this finding is about.
-    pub date: NaiveDate,
+    pub date: Date,
     /// `today - date`. Always in 1..=14. Age 1 renders as the yesterday
     /// hint or the `(yesterday)` multi-open line.
     pub age_days: i64,
@@ -36,7 +38,7 @@ pub enum LookbackKind {
     /// Exactly one open start on the window date. `punch_id` is that
     /// start's row id, so `commands::start` can tell whether it's the
     /// punch it just wrote (§7.4).
-    SingleOpenStart { time: NaiveTime, punch_id: i64 },
+    SingleOpenStart { time: Time, punch_id: i64 },
     /// Two or more open starts on the window date (that date's own E7).
     MultipleOpenStints { count: usize },
 }
@@ -46,7 +48,7 @@ pub enum LookbackKind {
 pub struct LineFacts {
     /// First punch on the finding's date after its single open start (the
     /// clean-pair `N`).
-    pub next: Option<NaiveTime>,
+    pub next: Option<Time>,
     /// True when today has at least one punch, which drops the hint's `or:`
     /// line.
     pub today_has_punches: bool,
@@ -115,12 +117,12 @@ impl LookbackFinding {
         match self.kind {
             LookbackKind::SingleOpenStart { time, .. } if self.is_yesterday_hint() => format!(
                 "warning: start on {wdy} at {} still open (yesterday)\n    fix: mlm stop HH:MM --date {d}  {}",
-                time.format("%H:%M"),
+                time.strftime("%H:%M"),
                 render::stop_time_hint(time, facts.next)
             ),
             LookbackKind::SingleOpenStart { time, .. } => format!(
                 "warning: unclosed start on {wdy} at {} ({} days ago)\n    fix: mlm stop HH:MM --date {d}  {}\n     or: mlm delete punch --date {d}  (lists punches; rerun with the start's number)",
-                time.format("%H:%M"),
+                time.strftime("%H:%M"),
                 self.age_days,
                 render::stop_time_hint(time, facts.next)
             ),
@@ -147,17 +149,11 @@ fn age_phrase(age_days: i64) -> String {
     }
 }
 
-fn unclosed_start_lines(
-    wdy: &str,
-    d: &str,
-    time: NaiveTime,
-    age: i64,
-    facts: LineFacts,
-) -> Vec<String> {
+fn unclosed_start_lines(wdy: &str, d: &str, time: Time, age: i64, facts: LineFacts) -> Vec<String> {
     vec![
         format!(
             "[!] unclosed start on {wdy} at {} ({age} days ago)",
-            time.format("%H:%M")
+            time.strftime("%H:%M")
         ),
         format!(
             "    fix: mlm stop HH:MM --date {d}  {}",
@@ -169,11 +165,11 @@ fn unclosed_start_lines(
     ]
 }
 
-fn yesterday_hint_lines(wdy: &str, d: &str, time: NaiveTime, facts: LineFacts) -> Vec<String> {
+fn yesterday_hint_lines(wdy: &str, d: &str, time: Time, facts: LineFacts) -> Vec<String> {
     let mut lines = vec![
         format!(
             "[i] start on {wdy} at {} still open (yesterday; not counted until stopped)",
-            time.format("%H:%M")
+            time.strftime("%H:%M")
         ),
         format!(
             "    fix: mlm stop HH:MM --date {d}  {}",
@@ -191,9 +187,9 @@ fn yesterday_hint_lines(wdy: &str, d: &str, time: NaiveTime, facts: LineFacts) -
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OvernightStint {
     /// Yesterday.
-    pub date: NaiveDate,
+    pub date: Date,
     /// Local time of the open start.
-    pub start: NaiveTime,
+    pub start: Time,
     /// Whole minutes from the start to `now_utc`.
     pub minutes_so_far: i64,
 }
@@ -202,10 +198,11 @@ pub struct OvernightStint {
 /// both do).
 pub fn overnight_stint(
     buckets: &PunchBuckets,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> Option<OvernightStint> {
-    let date = today.pred_opt()?;
+    let date = today.yesterday().ok()?;
     let trio = buckets.trio(date);
     if trio.day.is_empty() {
         return None;
@@ -219,24 +216,29 @@ pub fn overnight_stint(
     }
     Some(OvernightStint {
         date,
-        start: render::local_time(only.start.at_utc),
+        start: render::local_time(only.start.at_utc, tz),
         minutes_so_far: only.minutes_so_far,
     })
 }
 
-fn load_buckets(conn: &Connection, today: NaiveDate) -> anyhow::Result<PunchBuckets> {
-    let from = today - ChronoDuration::days(MAX_AGE_DAYS + 1);
+fn load_buckets(conn: &Connection, today: Date) -> anyhow::Result<PunchBuckets> {
+    let from = today.saturating_sub(Span::new().days(MAX_AGE_DAYS + 1));
     let punches = storage::punches_in_range(conn, from, today)?;
     Ok(PunchBuckets::from_punches(&punches))
 }
 
-fn scan(buckets: &PunchBuckets, today: NaiveDate, now_utc: DateTime<Utc>) -> Vec<LookbackEntry> {
+fn scan(
+    buckets: &PunchBuckets,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
+) -> Vec<LookbackEntry> {
     let today_has_punches = !buckets.day(today).is_empty();
     (MIN_AGE_DAYS..=MAX_AGE_DAYS)
         .rev()
         .filter_map(|age| {
-            let date = today - ChronoDuration::days(age);
-            entry_for_date(date, age, buckets, today_has_punches, now_utc)
+            let date = today.saturating_sub(Span::new().days(age));
+            entry_for_date(date, age, buckets, today_has_punches, now_utc, tz)
         })
         .collect()
 }
@@ -250,20 +252,22 @@ fn scan(buckets: &PunchBuckets, today: NaiveDate, now_utc: DateTime<Utc>) -> Vec
 /// through [`today_page_lines`], by today's `status` (§7.1, §3.1).
 pub fn lookback(
     conn: &Connection,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> anyhow::Result<Vec<LookbackEntry>> {
-    Ok(scan(&load_buckets(conn, today)?, today, now_utc))
+    Ok(scan(&load_buckets(conn, today)?, today, now_utc, tz))
 }
 
 /// The entry for one window date, or `None` when it has no open start after
 /// splice resolution (idle, or an orphaned end only, §1.2's residual gap).
 fn entry_for_date(
-    date: NaiveDate,
+    date: Date,
     age: i64,
     buckets: &PunchBuckets,
     today_has_punches: bool,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> Option<LookbackEntry> {
     let trio = buckets.trio(date);
     if trio.day.is_empty() {
@@ -274,10 +278,10 @@ fn entry_for_date(
         [] => return None,
         [only] => (
             LookbackKind::SingleOpenStart {
-                time: render::local_time(only.start.at_utc),
+                time: render::local_time(only.start.at_utc, tz),
                 punch_id: only.start.id,
             },
-            render::next_punch_after(trio.day, &only.start),
+            render::next_punch_after(trio.day, &only.start, tz),
         ),
         many => (LookbackKind::MultipleOpenStints { count: many.len() }, None),
     };
@@ -298,12 +302,13 @@ fn entry_for_date(
 /// hint last. The hint prints exactly when `overnight_stint` finds a stint.
 pub fn today_page_lines(
     conn: &Connection,
-    today: NaiveDate,
-    now_utc: DateTime<Utc>,
+    today: Date,
+    now_utc: Timestamp,
+    tz: &TimeZone,
 ) -> anyhow::Result<Vec<String>> {
     let buckets = load_buckets(conn, today)?;
-    let overnight = overnight_stint(&buckets, today, now_utc).is_some();
-    Ok(scan(&buckets, today, now_utc)
+    let overnight = overnight_stint(&buckets, today, now_utc, tz).is_some();
+    Ok(scan(&buckets, today, now_utc, tz)
         .iter()
         .filter(|e| overnight || !e.finding.is_yesterday_hint())
         .flat_map(LookbackEntry::detail_lines)
@@ -315,14 +320,15 @@ mod tests {
     use super::*;
     use crate::db;
     use crate::storage::{Punch, PunchKind};
-    use chrono::{Local, TimeZone};
+    use crate::test_support::{ts, zdt_utc};
+    use jiff::ZonedDateTime;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("test fixture is a real date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).expect("test fixture is a real time")
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).expect("test fixture is a real time")
     }
 
     fn test_db() -> Connection {
@@ -331,24 +337,21 @@ mod tests {
         conn
     }
 
-    fn today() -> NaiveDate {
+    fn today() -> Date {
         d(2026, 2, 12)
     }
 
-    fn now() -> DateTime<Utc> {
-        Local
-            .from_local_datetime(&today().and_hms_opt(18, 0, 0).unwrap())
-            .unwrap()
-            .with_timezone(&Utc)
+    fn now() -> Timestamp {
+        ts(2026, 2, 12, 18, 0, 0)
     }
 
     fn insert_start(conn: &Connection, days_ago: i64, h: u32, m: u32) {
         storage::insert_punch(
             conn,
             PunchKind::Start,
-            today() - ChronoDuration::days(days_ago),
+            today() - Span::new().days(days_ago),
             t(h, m),
-            &Local,
+            &TimeZone::UTC,
         )
         .expect("insert");
     }
@@ -471,7 +474,7 @@ mod tests {
     // ---- age-aware rendering ----
 
     fn single(age: i64) -> LookbackFinding {
-        let date = today() - ChronoDuration::days(age);
+        let date = today() - Span::new().days(age);
         LookbackFinding {
             date,
             age_days: age,
@@ -484,13 +487,13 @@ mod tests {
 
     fn multi(age: i64) -> LookbackFinding {
         LookbackFinding {
-            date: today() - ChronoDuration::days(age),
+            date: today() - Span::new().days(age),
             age_days: age,
             kind: LookbackKind::MultipleOpenStints { count: 2 },
         }
     }
 
-    fn facts(next: Option<NaiveTime>, today_has_punches: bool) -> LineFacts {
+    fn facts(next: Option<Time>, today_has_punches: bool) -> LineFacts {
         LineFacts {
             next,
             today_has_punches,
@@ -539,7 +542,7 @@ mod tests {
         insert_start(&conn, 1, 9, 0);
         insert_start(&conn, 1, 14, 0);
         ins(&conn, PunchKind::End, 1, 15, 0);
-        let lines = today_page_lines(&conn, today(), now()).expect("lines");
+        let lines = today_page_lines(&conn, today(), now(), &TimeZone::UTC).expect("lines");
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[1].contains("a time between 09:00 and 14:00"));
     }
@@ -600,9 +603,9 @@ mod tests {
         storage::insert_punch(
             conn,
             kind,
-            today() - ChronoDuration::days(days_ago),
+            today() - Span::new().days(days_ago),
             t(h, m),
-            &Local,
+            &TimeZone::UTC,
         )
         .expect("insert");
     }
@@ -613,10 +616,10 @@ mod tests {
         insert_start(&conn, 10, 9, 0);
         insert_start(&conn, 4, 9, 0);
 
-        let entries = lookback(&conn, today(), now()).expect("lookback");
+        let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("lookback");
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].finding.date, today() - ChronoDuration::days(10));
-        assert_eq!(entries[1].finding.date, today() - ChronoDuration::days(4));
+        assert_eq!(entries[0].finding.date, today() - Span::new().days(10));
+        assert_eq!(entries[1].finding.date, today() - Span::new().days(4));
         assert_eq!(entries[0].finding.age_days, 10);
         assert_eq!(entries[1].finding.age_days, 4);
     }
@@ -628,7 +631,7 @@ mod tests {
         insert_start(&conn, 1, 9, 0);
         insert_start(&conn, 4, 9, 0);
 
-        let entries = lookback(&conn, today(), now()).expect("lookback");
+        let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("lookback");
         let ages: Vec<i64> = entries.iter().map(|e| e.finding.age_days).collect();
         assert_eq!(ages, vec![4, 1]);
     }
@@ -640,7 +643,7 @@ mod tests {
         insert_start(&conn, 14, 9, 0);
         insert_start(&conn, 2, 9, 0);
 
-        let entries = lookback(&conn, today(), now()).expect("lookback");
+        let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("lookback");
         let ages: Vec<i64> = entries.iter().map(|e| e.finding.age_days).collect();
         assert_eq!(ages, vec![14, 2]);
     }
@@ -652,7 +655,7 @@ mod tests {
         ins(&conn, PunchKind::End, 0, 0, 10);
 
         assert!(
-            lookback(&conn, today(), now())
+            lookback(&conn, today(), now(), &TimeZone::UTC)
                 .expect("lookback")
                 .is_empty()
         );
@@ -665,7 +668,7 @@ mod tests {
         ins(&conn, PunchKind::End, 0, 0, 10);
         ins(&conn, PunchKind::End, 0, 0, 20);
 
-        let entries = lookback(&conn, today(), now()).expect("lookback");
+        let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("lookback");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].finding.age_days, 1);
         assert!(entries[0].facts.today_has_punches);
@@ -678,7 +681,7 @@ mod tests {
         insert_start(&conn, 5, 10, 0);
         ins(&conn, PunchKind::End, 5, 10, 30);
 
-        let entries = lookback(&conn, today(), now()).expect("lookback");
+        let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("lookback");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].facts.next, Some(t(10, 0)));
         assert!(!entries[0].facts.today_has_punches);
@@ -692,7 +695,7 @@ mod tests {
         insert_start(&conn, 3, 10, 0);
         insert_start(&conn, 0, 8, 0);
 
-        let entries = lookback(&conn, today(), now()).expect("lookback");
+        let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("lookback");
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].facts, facts(None, true));
         assert!(matches!(
@@ -711,21 +714,21 @@ mod tests {
         insert_start(&conn, 4, 9, 0);
         insert_start(&conn, 4, 11, 0);
 
-        let expected: Vec<String> = lookback(&conn, today(), now())
+        let expected: Vec<String> = lookback(&conn, today(), now(), &TimeZone::UTC)
             .expect("lookback")
             .iter()
             .flat_map(LookbackEntry::detail_lines)
             .collect();
         assert!(!expected.is_empty());
         assert!(expected[0].contains("(10 days ago)"));
-        let lines = today_page_lines(&conn, today(), now()).expect("lines");
+        let lines = today_page_lines(&conn, today(), now(), &TimeZone::UTC).expect("lines");
         assert_eq!(lines, expected);
     }
 
     #[test]
     fn today_page_lines_is_empty_without_findings() {
         let conn = test_db();
-        let lines = today_page_lines(&conn, today(), now()).expect("lines");
+        let lines = today_page_lines(&conn, today(), now(), &TimeZone::UTC).expect("lines");
         assert!(lines.is_empty());
     }
 
@@ -739,7 +742,7 @@ mod tests {
     fn page_shows_three_line_hint_when_today_is_empty() {
         let conn = test_db();
         insert_start(&conn, 1, 18, 2);
-        let lines = today_page_lines(&conn, today(), now()).expect("lines");
+        let lines = today_page_lines(&conn, today(), now(), &TimeZone::UTC).expect("lines");
         assert_eq!(lines, HINT);
     }
 
@@ -748,11 +751,11 @@ mod tests {
         let conn = test_db();
         insert_start(&conn, 1, 18, 2);
         insert_start(&conn, 0, 9, 0);
-        let lines = today_page_lines(&conn, today(), now()).expect("lines");
+        let lines = today_page_lines(&conn, today(), now(), &TimeZone::UTC).expect("lines");
         assert_eq!(lines, HINT[..2]);
 
         ins(&conn, PunchKind::End, 0, 10, 0);
-        let lines = today_page_lines(&conn, today(), now()).expect("lines");
+        let lines = today_page_lines(&conn, today(), now(), &TimeZone::UTC).expect("lines");
         assert_eq!(lines, HINT[..2]);
     }
 
@@ -762,7 +765,7 @@ mod tests {
         insert_start(&conn, 1, 18, 2);
         ins(&conn, PunchKind::End, 0, 0, 30);
         assert!(
-            today_page_lines(&conn, today(), now())
+            today_page_lines(&conn, today(), now(), &TimeZone::UTC)
                 .expect("lines")
                 .is_empty()
         );
@@ -774,7 +777,7 @@ mod tests {
         insert_start(&conn, 1, 18, 2);
         ins(&conn, PunchKind::End, 1, 19, 0);
         assert!(
-            today_page_lines(&conn, today(), now())
+            today_page_lines(&conn, today(), now(), &TimeZone::UTC)
                 .expect("lines")
                 .is_empty()
         );
@@ -788,12 +791,12 @@ mod tests {
         ins(&conn, PunchKind::End, 0, 0, 20);
 
         assert!(
-            today_page_lines(&conn, today(), now())
+            today_page_lines(&conn, today(), now(), &TimeZone::UTC)
                 .expect("lines")
                 .is_empty()
         );
         // `mlm start` reads the unfiltered scan and keeps its warning.
-        let entries = lookback(&conn, today(), now()).expect("lookback");
+        let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("lookback");
         assert_eq!(entries.len(), 1);
         assert!(entries[0].finding.is_yesterday_hint());
     }
@@ -803,7 +806,7 @@ mod tests {
         let conn = test_db();
         insert_start(&conn, 1, 9, 0);
         insert_start(&conn, 1, 10, 0);
-        let lines = today_page_lines(&conn, today(), now()).expect("lines");
+        let lines = today_page_lines(&conn, today(), now(), &TimeZone::UTC).expect("lines");
         assert_eq!(
             lines,
             vec![
@@ -819,7 +822,7 @@ mod tests {
         insert_start(&conn, 14, 9, 0);
         insert_start(&conn, 5, 9, 0);
         insert_start(&conn, 1, 18, 2);
-        let lines = today_page_lines(&conn, today(), now()).expect("lines");
+        let lines = today_page_lines(&conn, today(), now(), &TimeZone::UTC).expect("lines");
         assert_eq!(lines.len(), 9);
         assert!(lines[0].contains("(14 days ago)"));
         assert!(lines[3].contains("(5 days ago)"));
@@ -831,7 +834,11 @@ mod tests {
         let conn = test_db();
         insert_start(&conn, 1, 23, 0);
         ins(&conn, PunchKind::End, 0, 0, 10);
-        assert!(lookback(&conn, today(), now()).expect("scan").is_empty());
+        assert!(
+            lookback(&conn, today(), now(), &TimeZone::UTC)
+                .expect("scan")
+                .is_empty()
+        );
     }
 
     // ---- clean-pair window on every surface ----
@@ -847,7 +854,7 @@ mod tests {
         for age in [5, 1] {
             let conn = test_db();
             window_fixture(&conn, age, (10, 0));
-            let entries = lookback(&conn, today(), now()).expect("scan");
+            let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("scan");
             assert_eq!(entries.len(), 1, "age {age}");
             let phrase = "(a time between 09:00 and 10:00)";
             assert!(
@@ -866,7 +873,7 @@ mod tests {
         for age in [5, 1] {
             let conn = test_db();
             ins(&conn, PunchKind::Start, age, 9, 0);
-            let entries = lookback(&conn, today(), now()).expect("scan");
+            let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("scan");
             let phrase = "(a time after 09:00)";
             assert!(entries[0].detail_lines().iter().any(|l| l.contains(phrase)));
             assert!(entries[0].stderr_line().contains(phrase));
@@ -879,7 +886,7 @@ mod tests {
         ins(&conn, PunchKind::Start, 5, 9, 0);
         ins(&conn, PunchKind::Start, 5, 9, 1);
         ins(&conn, PunchKind::End, 5, 9, 30);
-        let entries = lookback(&conn, today(), now()).expect("scan");
+        let entries = lookback(&conn, today(), now(), &TimeZone::UTC).expect("scan");
         assert!(
             entries[0]
                 .stderr_line()
@@ -888,7 +895,7 @@ mod tests {
     }
 
     fn day_punches(conn: &Connection, age: i64) -> Vec<Punch> {
-        let date = today() - ChronoDuration::days(age);
+        let date = today() - Span::new().days(age);
         storage::punches_in_range(conn, date, date).expect("read")
     }
 
@@ -905,13 +912,13 @@ mod tests {
                 let punches = day_punches(&conn, age);
                 let day = stint::classify(&punches, now());
                 assert!(day.open.is_empty(), "age {age} stop {stop:?}");
-                let mut pairs: Vec<(NaiveTime, NaiveTime)> = day
+                let mut pairs: Vec<(Time, Time)> = day
                     .completed
                     .iter()
                     .map(|s| {
                         (
-                            render::local_time(s.start.at_utc),
-                            render::local_time(s.end.at_utc),
+                            render::local_time(s.start.at_utc, &TimeZone::UTC),
+                            render::local_time(s.end.at_utc, &TimeZone::UTC),
                         )
                     })
                     .collect();
@@ -923,8 +930,14 @@ mod tests {
                 );
 
                 let buckets = PunchBuckets::from_punches(&punches);
-                let date = today() - ChronoDuration::days(age);
-                let facts = crate::anomalies::date_facts(&buckets.trio(date), date, today(), now());
+                let date = today() - Span::new().days(age);
+                let facts = crate::anomalies::date_facts(
+                    &buckets.trio(date),
+                    date,
+                    today(),
+                    now(),
+                    &TimeZone::UTC,
+                );
                 assert!(!facts.has_any(), "age {age} stop {stop:?}");
             }
         }
@@ -939,17 +952,18 @@ mod tests {
         let outer = day
             .completed
             .iter()
-            .find(|s| render::local_time(s.start.at_utc) == t(9, 0))
+            .find(|s| render::local_time(s.start.at_utc, &TimeZone::UTC) == t(9, 0))
             .expect("outer stint");
-        assert_eq!(render::local_time(outer.end.at_utc), t(10, 30));
+        assert_eq!(
+            render::local_time(outer.end.at_utc, &TimeZone::UTC),
+            t(10, 30)
+        );
     }
 
     // ---- through status::resolve ----
 
-    fn now_local() -> chrono::DateTime<Local> {
-        Local
-            .from_local_datetime(&today().and_hms_opt(18, 0, 0).unwrap())
-            .unwrap()
+    fn now_local() -> ZonedDateTime {
+        zdt_utc(2026, 2, 12, 18, 0, 0)
     }
 
     #[test]
@@ -959,7 +973,7 @@ mod tests {
         ins(&conn, PunchKind::End, 0, 0, 10);
         ins(&conn, PunchKind::End, 0, 0, 20);
 
-        let view = crate::status::resolve(None, now_local(), &conn).expect("resolve");
+        let view = crate::status::resolve(None, &now_local(), &conn).expect("resolve");
         assert!(
             view.anomaly_lines
                 .iter()
@@ -978,7 +992,7 @@ mod tests {
         insert_start(&conn, 0, 8, 0);
         insert_start(&conn, 0, 9, 0);
 
-        let view = crate::status::resolve(None, now_local(), &conn).expect("resolve");
+        let view = crate::status::resolve(None, &now_local(), &conn).expect("resolve");
         let lines = &view.anomaly_lines;
         let pos = |needle: &str| {
             lines
@@ -1003,12 +1017,10 @@ mod tests {
     fn hint_marks_the_yesterday_week_row() {
         let conn = test_db();
         insert_start(&conn, 1, 18, 2);
-        let now_local = Local
-            .from_local_datetime(&today().and_hms_opt(18, 0, 0).unwrap())
-            .unwrap();
-        let yesterday = today() - ChronoDuration::days(1);
+        let now_local = now_local();
+        let yesterday = today() - Span::new().days(1);
         let week = crate::date::WeekId::from_date(yesterday);
-        let view = crate::week_view::build_week_view(&conn, week, now_local).expect("view");
+        let view = crate::week_view::build_week_view(&conn, week, &now_local).expect("view");
         assert!(view.rows.iter().all(|r| !r.has_anomaly));
         for row in &view.rows {
             let is_yesterday = row.date_display == format_date(yesterday);
@@ -1019,13 +1031,13 @@ mod tests {
     // ---- overnight stint decision ----
 
     fn buckets_of(conn: &Connection) -> PunchBuckets {
-        let punches = storage::punches_in_range(conn, today() - ChronoDuration::days(15), today())
+        let punches = storage::punches_in_range(conn, today() - Span::new().days(15), today())
             .expect("range");
         PunchBuckets::from_punches(&punches)
     }
 
     fn overnight_in(conn: &Connection) -> Option<OvernightStint> {
-        overnight_stint(&buckets_of(conn), today(), now())
+        overnight_stint(&buckets_of(conn), today(), now(), &TimeZone::UTC)
     }
 
     #[test]

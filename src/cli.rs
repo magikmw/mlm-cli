@@ -5,6 +5,9 @@ use std::io::Write;
 
 use clap::error::{ContextKind, ContextValue};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 /// The `status`/`week` long-help glossary (SPEC §3.5).
 pub const GLOSSARY: &str = "\
@@ -352,6 +355,8 @@ pub enum ParseFailure {
     Clap(clap::Error),
     /// `week WEEK_ID target DURATION`: the full `error: ...` line (exit 2).
     SwappedWeekTarget(String),
+    /// The zone provider failed. `report` prints `error: {e}` (exit 1).
+    Zone(anyhow::Error),
 }
 
 impl ParseFailure {
@@ -359,6 +364,7 @@ impl ParseFailure {
         match self {
             Self::Clap(err) => err.exit_code(),
             Self::SwappedWeekTarget(_) => 2,
+            Self::Zone(_) => 1,
         }
     }
 
@@ -371,32 +377,51 @@ impl ParseFailure {
             Self::SwappedWeekTarget(message) => {
                 let _ = writeln!(std::io::stderr(), "{message}");
             }
+            Self::Zone(err) => {
+                let _ = writeln!(std::io::stderr(), "error: {err}");
+            }
         }
         self.exit_code()
     }
 }
 
-/// `Cli` from raw arguments (argv[0] included).
-pub fn parse(args: &[OsString]) -> Result<Cli, ParseFailure> {
+/// Supplies the local zone, or says why there is none.
+pub type ZoneProvider<'a> = &'a dyn Fn() -> anyhow::Result<TimeZone>;
+
+/// `Cli` and the local zone from raw arguments (argv[0] included). The
+/// provider runs at most once, and never for help or version. A usage
+/// error reports a zone failure first (exit 1).
+pub fn parse(args: &[OsString], zone: ZoneProvider<'_>) -> Result<(Cli, TimeZone), ParseFailure> {
     let cli = command()
         .try_get_matches_from(args)
         .and_then(|matches| Cli::from_arg_matches(&matches))
-        .map_err(|err| classify(args, err))?;
-    let today = chrono::Local::now().date_naive();
-    match lone_week_id_failure(args, &cli, today) {
+        .map_err(|err| classify(args, err, zone))?;
+    let tz = zone().map_err(ParseFailure::Zone)?;
+    match lone_week_id_failure(args, &cli, today_in(&tz), &tz) {
         Some(failure) => Err(failure),
-        None => Ok(cli),
+        None => Ok((cli, tz)),
     }
 }
 
-fn classify(args: &[OsString], mut err: clap::Error) -> ParseFailure {
-    // Help and version keep clap's own exit-0 path.
+/// The date at this instant in `tz`.
+fn today_in(tz: &TimeZone) -> Date {
+    tz.to_datetime(Timestamp::now()).date()
+}
+
+fn classify(args: &[OsString], err: clap::Error, zone: ZoneProvider<'_>) -> ParseFailure {
+    // Help and version keep clap's own exit-0 path and never need a zone.
     if !err.use_stderr() {
         return ParseFailure::Clap(err);
     }
+    match zone() {
+        Ok(tz) => classify_in(args, err, &tz),
+        Err(e) => ParseFailure::Zone(e),
+    }
+}
+
+fn classify_in(args: &[OsString], mut err: clap::Error, tz: &TimeZone) -> ParseFailure {
     let text: Option<Vec<String>> = args.iter().map(|a| a.to_str().map(str::to_owned)).collect();
-    let today = chrono::Local::now().date_naive();
-    if let Some(message) = text.and_then(|a| swapped_week_target(&a, today)) {
+    if let Some(message) = text.and_then(|a| swapped_week_target(&a, today_in(tz))) {
         return ParseFailure::SwappedWeekTarget(message);
     }
     rename_args_context(&mut err);
@@ -431,14 +456,15 @@ fn rename_args_context(err: &mut clap::Error) {
 fn lone_week_id_failure(
     args: &[OsString],
     cli: &Cli,
-    today: chrono::NaiveDate,
+    today: Date,
+    tz: &TimeZone,
 ) -> Option<ParseFailure> {
     let token = lone_target_token(cli).filter(|t| is_week_token(t, today))?;
     let rest = without_last(args, token);
     command()
         .try_get_matches_from(&rest)
         .err()
-        .map(|err| classify(&rest, err))
+        .map(|err| classify_in(&rest, err, tz))
 }
 
 /// The token of a one-token `week target`.
@@ -469,7 +495,7 @@ fn without_last(args: &[OsString], token: &str) -> Vec<OsString> {
 /// arguments (argv[0] included), ignoring `-v`/`--verbose` anywhere. Fires
 /// only when the week token is a valid WEEK_ID (a bare number resolves
 /// against `today`'s ISO year) and the duration token is well-shaped.
-pub fn swapped_week_target(args: &[String], today: chrono::NaiveDate) -> Option<String> {
+pub fn swapped_week_target(args: &[String], today: Date) -> Option<String> {
     let tokens: Vec<&str> = args
         .iter()
         .skip(1)
@@ -489,7 +515,7 @@ pub fn swapped_week_target(args: &[String], today: chrono::NaiveDate) -> Option<
 }
 
 /// True when the token parses as a WEEK_ID.
-fn is_week_token(token: &str, today: chrono::NaiveDate) -> bool {
+fn is_week_token(token: &str, today: Date) -> bool {
     crate::date::parse_week_id(token, today).is_ok()
 }
 
@@ -518,6 +544,7 @@ impl WeekTargetArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::civil;
 
     fn parse(args: &[&str]) -> clap::error::Result<Cli> {
         Cli::try_parse_from(args)
@@ -885,6 +912,14 @@ mod tests {
 
     // --- help surface, argument-order interception (T5) ------------------
 
+    fn utc_zone() -> anyhow::Result<TimeZone> {
+        Ok(TimeZone::UTC)
+    }
+
+    fn parse_in_utc(args: &[OsString]) -> Result<(Cli, TimeZone), ParseFailure> {
+        super::parse(args, &utc_zone)
+    }
+
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
     }
@@ -894,7 +929,7 @@ mod tests {
     }
 
     fn swapped(args: &[&str]) -> Option<String> {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 4).unwrap();
+        let today = civil::date(2026, 10, 4);
         swapped_week_target(&strs(args), today)
     }
 
@@ -914,7 +949,7 @@ mod tests {
     #[test]
     fn invalid_week_token_gets_clap_error_not_the_custom_message() {
         for week in ["foo$(id)", "2026-99"] {
-            let failure = super::parse(&os(&["mlm", "week", week, "target", "20h"])).unwrap_err();
+            let failure = parse_in_utc(&os(&["mlm", "week", week, "target", "20h"])).unwrap_err();
             assert!(
                 matches!(failure, ParseFailure::Clap(_)),
                 "{week}: {failure:?}"
@@ -1004,7 +1039,7 @@ mod tests {
 
     #[test]
     fn parse_reports_swapped_order() {
-        let failure = super::parse(&os(&["mlm", "week", "2026-41", "target", "20h"])).unwrap_err();
+        let failure = parse_in_utc(&os(&["mlm", "week", "2026-41", "target", "20h"])).unwrap_err();
         match &failure {
             ParseFailure::SwappedWeekTarget(m) => {
                 assert_eq!(
@@ -1015,14 +1050,14 @@ mod tests {
             other => panic!("expected SwappedWeekTarget, got {other:?}"),
         }
         assert_eq!(failure.exit_code(), 2);
-        assert!(super::parse(&os(&["mlm", "week", "target", "20h"])).is_ok());
+        assert!(parse_in_utc(&os(&["mlm", "week", "target", "20h"])).is_ok());
     }
 
     #[test]
     fn parse_failure_exit_codes() {
-        let help = super::parse(&os(&["mlm", "--help"])).unwrap_err();
+        let help = parse_in_utc(&os(&["mlm", "--help"])).unwrap_err();
         assert_eq!(help.exit_code(), 0);
-        let usage = super::parse(&os(&["mlm", "week", "7", "foo"])).unwrap_err();
+        let usage = parse_in_utc(&os(&["mlm", "week", "7", "foo"])).unwrap_err();
         assert_eq!(usage.exit_code(), 2);
     }
 
@@ -1035,7 +1070,7 @@ mod tests {
 
     #[test]
     fn missing_duration_error_hides_args_name() {
-        let (kind, text) = clap_text(super::parse(&os(&["mlm", "week", "target"])).unwrap_err());
+        let (kind, text) = clap_text(parse_in_utc(&os(&["mlm", "week", "target"])).unwrap_err());
         assert_eq!(kind, clap::error::ErrorKind::MissingRequiredArgument);
         assert!(text.contains("<DURATION>"), "{text}");
         assert!(!text.contains("<ARGS>"), "{text}");
@@ -1044,14 +1079,14 @@ mod tests {
     #[test]
     fn too_many_values_error_hides_args_name() {
         let (kind, text) =
-            clap_text(super::parse(&os(&["mlm", "week", "target", "1", "2", "3"])).unwrap_err());
+            clap_text(parse_in_utc(&os(&["mlm", "week", "target", "1", "2", "3"])).unwrap_err());
         assert_eq!(kind, clap::error::ErrorKind::TooManyValues);
         assert!(!text.contains("<ARGS>"), "{text}");
     }
 
     #[test]
     fn unrelated_errors_pass_through_untouched() {
-        let (kind, text) = clap_text(super::parse(&os(&["mlm", "week", "7", "foo"])).unwrap_err());
+        let (kind, text) = clap_text(parse_in_utc(&os(&["mlm", "week", "7", "foo"])).unwrap_err());
         assert_eq!(kind, clap::error::ErrorKind::ArgumentConflict);
         assert!(text.contains("Usage:"), "{text}");
     }
@@ -1094,7 +1129,7 @@ mod tests {
     #[test]
     fn week_non_numeric_hyphen_tokens_stay_usage_errors() {
         for tok in ["-1x", "-x", "--bogus"] {
-            let failure = super::parse(&os(&["mlm", "week", tok])).unwrap_err();
+            let failure = parse_in_utc(&os(&["mlm", "week", tok])).unwrap_err();
             assert_eq!(failure.exit_code(), 2, "{tok}");
             let (kind, _) = clap_text(failure);
             assert_eq!(kind, clap::error::ErrorKind::UnknownArgument, "{tok}");
@@ -1108,7 +1143,7 @@ mod tests {
             swapped(&args),
             Some("error: put WEEK_ID after target: mlm week target -1 35h".to_string())
         );
-        let failure = super::parse(&os(&args)).unwrap_err();
+        let failure = parse_in_utc(&os(&args)).unwrap_err();
         assert!(
             matches!(failure, ParseFailure::SwappedWeekTarget(_)),
             "{failure:?}"
@@ -1116,15 +1151,15 @@ mod tests {
         assert_eq!(failure.exit_code(), 2);
     }
 
-    fn lone(args: &[&str], today: chrono::NaiveDate) -> Option<ParseFailure> {
+    fn lone(args: &[&str], today: Date) -> Option<ParseFailure> {
         let cli = Cli::try_parse_from(args).unwrap();
-        lone_week_id_failure(&os(args), &cli, today)
+        lone_week_id_failure(&os(args), &cli, today, &TimeZone::UTC)
     }
 
     #[test]
     fn lone_week_id_after_target_is_a_missing_duration() {
-        let today = chrono::NaiveDate::from_ymd_opt(2026, 10, 4).unwrap();
-        let (_, bare) = clap_text(super::parse(&os(&["mlm", "week", "target"])).unwrap_err());
+        let today = civil::date(2026, 10, 4);
+        let (_, bare) = clap_text(parse_in_utc(&os(&["mlm", "week", "target"])).unwrap_err());
         for args in [
             &["mlm", "week", "target", "-1"][..],
             &["mlm", "week", "target", "7"],
@@ -1150,7 +1185,7 @@ mod tests {
 
     #[test]
     fn other_lone_target_tokens_are_left_alone() {
-        let today = chrono::NaiveDate::from_ymd_opt(2027, 6, 15).unwrap();
+        let today = civil::date(2027, 6, 15);
         for args in [
             &["mlm", "week", "target", "35h"][..],
             &["mlm", "week", "target", "-0"],
@@ -1166,10 +1201,97 @@ mod tests {
 
     #[test]
     fn parse_turns_a_lone_week_id_into_the_usage_error() {
-        let failure = super::parse(&os(&["mlm", "week", "target", "-1"])).unwrap_err();
+        let failure = parse_in_utc(&os(&["mlm", "week", "target", "-1"])).unwrap_err();
         assert!(matches!(failure, ParseFailure::Clap(_)), "{failure:?}");
         assert_eq!(failure.exit_code(), 2);
-        assert!(super::parse(&os(&["mlm", "week", "target", "35h"])).is_ok());
+        assert!(parse_in_utc(&os(&["mlm", "week", "target", "35h"])).is_ok());
+    }
+
+    // --- zone provider ----------------------------------------------------
+
+    /// A provider that counts its calls and hands out UTC.
+    fn counting<'a>(calls: &'a std::cell::Cell<u32>) -> impl Fn() -> anyhow::Result<TimeZone> + 'a {
+        move || {
+            calls.set(calls.get() + 1);
+            Ok(TimeZone::UTC)
+        }
+    }
+
+    fn failing() -> anyhow::Result<TimeZone> {
+        Err(anyhow::anyhow!("no zone"))
+    }
+
+    #[test]
+    fn parse_never_calls_the_provider_for_help_and_version() {
+        let calls = std::cell::Cell::new(0);
+        let provider = counting(&calls);
+        for args in [
+            &["mlm", "--help"][..],
+            &["mlm", "-h"],
+            &["mlm", "--version"],
+            &["mlm", "-V"],
+            &["mlm", "help"],
+        ] {
+            let failure = super::parse(&os(args), &provider).unwrap_err();
+            assert_eq!(failure.exit_code(), 0, "{args:?}");
+        }
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn parse_returns_the_zone_the_provider_gave() {
+        let calls = std::cell::Cell::new(0);
+        let provider = counting(&calls);
+        let (_, tz) = super::parse(&os(&["mlm", "status"]), &provider).unwrap();
+        assert_eq!(tz, TimeZone::UTC);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn parse_calls_the_provider_once_for_a_usage_error() {
+        let calls = std::cell::Cell::new(0);
+        let provider = counting(&calls);
+        let failure = super::parse(&os(&["mlm", "bogus"]), &provider).unwrap_err();
+        assert_eq!(failure.exit_code(), 2);
+        assert_eq!(calls.get(), 1);
+
+        calls.set(0);
+        let args = ["mlm", "week", "target", "-1"];
+        super::parse(&os(&args), &provider).unwrap_err();
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn usage_error_reports_a_provider_failure_first() {
+        for args in [&["mlm", "bogus"][..], &["mlm", "status"]] {
+            let failure = super::parse(&os(args), &failing).unwrap_err();
+            assert!(matches!(failure, ParseFailure::Zone(_)), "{failure:?}");
+            assert_eq!(failure.exit_code(), 1, "{args:?}");
+        }
+        assert_eq!(
+            parse_in_utc(&os(&["mlm", "bogus"]))
+                .unwrap_err()
+                .exit_code(),
+            2
+        );
+
+        let failure = super::parse(&os(&["mlm", "status"]), &failing).unwrap_err();
+        assert_eq!(failure.report(), 1);
+    }
+
+    #[test]
+    fn today_in_uses_the_given_zone() {
+        // 26 hours apart, so the two local dates always differ.
+        let east = TimeZone::posix("XXX-14").expect("valid POSIX rule");
+        let west = TimeZone::posix("XXX12").expect("valid POSIX rule");
+        loop {
+            let first_west = today_in(&west);
+            let in_east = today_in(&east);
+            if first_west == today_in(&west) {
+                assert!(in_east > first_west, "{in_east} vs {first_west}");
+                break;
+            }
+        }
     }
 
     // --- export notes: cli surface ---------------------------------------
@@ -1242,7 +1364,7 @@ mod tests {
             (&["mlm", "export", "notes", "-d"], ErrorKind::InvalidValue),
         ];
         for (args, want) in cases {
-            let failure = super::parse(&os(args)).unwrap_err();
+            let failure = parse_in_utc(&os(args)).unwrap_err();
             assert_eq!(failure.exit_code(), 2, "{args:?}");
             let (kind, _) = clap_text(failure);
             assert_eq!(kind, want, "{args:?}");

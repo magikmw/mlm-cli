@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 179
-- **Last release**: `v0.5.0`
-- **`main`**: `v0.5.0`
-- **Active changeset**: none. `release-ci-check`, `changelog-noise` and `deny-schedule` merged to `main`, unreleased. Everything through `deny-check` shipped in `v0.5.0`
+- **Next entry**: 188
+- **Last release**: `v0.5.1`
+- **`main`**: `v0.5.1`
+- **Active changeset**: `jiff-migration` (reviewed, release prep), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2456,6 +2456,207 @@ SPEC.md and PLAN.md:
 - CI green on all five targets.
 - A manual Advisories run went green, so `deny.toml` works under the
   action's `cargo-deny` 0.20.2. Entry 177's pending check is done.
+
+### 179. Advisory bumps, v0.5.1 released
+
+- The weekly Advisories run failed from 2026-11-09 on four findings.
+- RUSTSEC-2026-0459 (bundled SQLite): `rusqlite` 0.40 → 0.41 and
+  `rusqlite_migration` 2.6 → 2.7, commit `f8709f4`. No source changes.
+- RUSTSEC-2026-0486 (`rustix` xattr unsound): lockfile update to 1.1.6,
+  commit `ba90dd4`.
+- Both merged to `main` as `9d19252`, outside the ladder (dependency
+  bumps only).
+- RUSTSEC-2026-0543 and RUSTSEC-2026-0555 (`chrono`, `chrono-tz`
+  unmaintained) have no upgrade. The user chose migration over an
+  ignore entry. `jiff` beat `time` on analysis, because `time` has no
+  tz database and its local offset fails in multithreaded Unix
+  processes. That migration is the `jiff-migration` changeset for 0.6.0.
+- `prep_release.sh` paused on the two `chrono` findings and the user
+  continued past them. The changelog entry was hand-edited before
+  tagging. It drops the stray "Other Changes" line from `4dfd612`.
+- Released `v0.5.1`, release commit `143ccc9`. All Release workflow
+  jobs green, including signing and the crates.io publish.
+
+### 180. jiff-migration spec review folded
+
+Review: `plans/reports/jiff-migration-spec-review.md`, needs-rework,
+F1-F10 and U1-U10.
+
+User decisions:
+
+- An undeterminable zone is an error, exit 1 (F1, F2, U4, U5).
+- `MLM_TZ` picks the zone ahead of `TZ`. No `--tz` flag, because a
+  zone the system can't hold belongs in the shell profile.
+
+Coordinator decisions:
+
+- F3: month `9999-12` keeps working. Week `9999-52` becomes out of
+  range, since its end is past `jiff`'s last date. Huge `-N` keeps its
+  error and never panics.
+- F4: the spec requires gap detection, because `jiff`'s `earlier()`
+  shifts a gap time instead of failing. Midnight in a gap starts the
+  day at its first real instant. Only zones that skip midnight see it.
+- F5: the gap error keeps `YYYY-MM-DD HH:MM:SS`. Tests may change
+  assertions on internal rendering.
+- F6: unit-test zones must not read the host tz database. The planner
+  picks how.
+- F7: `env_logger` 0.11.12 uses `jiff` 1, so bump it and take `jiff` 1.
+  One copy in the tree.
+- F8: wording fixed. The panic_fixes TZ tests stay Unix-only by design.
+- F9: covered by the new §3.2 tests.
+- F10: chrono comments added to §5. Library API change goes in §1.3.
+- U3: Windows binary growth goes in §1.3.
+
+Dropped:
+
+- U1, Windows users who already export `TZ`. It restates the feature,
+  and the changelog line covers it.
+- F5's hand-edited database rows. Not normal use.
+- U9, U10. Checked, no gap.
+
+Phase 14 runs, tier `returning`. Zone selection and its error change
+something existing users rely on, and nothing touches first-run output.
+
+`MLM_TZ` and the zone error are new mechanisms added in the fold, so a
+second review round runs, scoped to §3.2 and its tests.
+
+### 181. jiff-migration round-2 review folded, spec locked
+
+Review: `plans/reports/jiff-migration-spec-round2-review.md`, F1-F8
+and G1-G8. No user decision needed.
+
+- F1: `--help` and `--version` need no zone. Any other run with no
+  zone exits 1, even when its arguments also hold a usage error. One
+  rule, and a broken zone has to be fixed either way.
+- F2: every CLI harness removes `MLM_TZ` and pins `TZ`.
+- F3: a non-UTF-8 value counts as unknown. `Etc/Unknown` set on
+  purpose is dropped, since nobody types it by accident.
+- F4: "`TZ` wins over OS" uses a fixed-offset POSIX rule. The no-zone
+  error is a unit test with an injected resolver. Tests added for
+  help/version and a usage error under a bad zone, and for exact text.
+- F5, F6: entry 180's "week `9999-52` out of range" is reversed.
+  `from_date` and `next` still produce that week, so rejecting it at
+  parse left panics on other paths. The week now ends on 9999-12-31
+  instead, one rule for every path. The misleading "week number must
+  be 1 or greater" text for out-of-range years is existing behavior,
+  so it stays.
+- F7: the gap-midnight rule moves out of "Unchanged" into §3.3, with
+  "starts at the gap's end" as the definition.
+- F8: unit-test DST zones come from POSIX rule strings.
+- G1: `MLM_TZ` takes IANA names only, stated in §3.2.
+- G5: no way to print the chosen zone. That would be a new mechanism,
+  so it is a §1.1 non-goal.
+- Dropped: G2 (case sensitivity by platform), G3 (already in §3.2),
+  G4 (echoing the value is the design), G6 (a zone switch re-bucketing
+  only new rows already happens with `TZ`), G7 and G8 (covered above).
+
+Spec locked. Provisional task count: 2-3, because the type swap
+crosses every module and the zone resolver is its own unit. Phase 5
+decides.
+
+### 182. jiff-migration changeset plan
+
+Plan: `plans/jiff-migration-plan.md`, by phase 5, with four tasks.
+
+- The planner found no file split of the type swap that builds alone,
+  because chrono types sit in public signatures every module uses. So
+  Task 1 is serial and large.
+- Coordinator fold: planned Task 4 (§3.3 edges) merged into Task 1 as
+  its second commit, `fix:`. Task 1 rewrites every file Task 4 would
+  audit. Kept apart, the edge behavior would ship in a `refactor:`
+  commit with no changelog line, and Task 4 would audit code it doesn't
+  own.
+- Result: three tasks. Task 1 (swap + edges) first, then Tasks 2 (zone
+  resolution, `feat:`) and 3 (harness pinning, `test:`) in parallel.
+  Three tasks keep the full ladder, phase 10 included.
+- Release only after Task 2, since between Tasks 1 and 2 the zone comes
+  from `jiff`'s default lookup.
+
+### 183. jiff-migration plan review folded
+
+Review: `plans/reports/jiff-migration-plan-review.md`, F1-F12 and U1-U6.
+
+- F1: Task 1's A/B split dropped. Porting the week end and the day start
+  forces the §3.3 behavior there anyway, so B would only rename A's code.
+  Task 1 commits `refactor:` in green steps. The coordinator writes the
+  edges' changelog line by hand at release.
+- F2: argument parsing takes a fallible zone provider and calls it only
+  for a successful parse or a usage error. Task 1 builds that shape with
+  an always-Ok provider, so Task 2 swaps only the provider.
+- F3: `jiff` keeps its `TZ` parsing private. The resolver checks
+  `MLM_TZ` by name. With `TZ` set it calls the fallible system lookup
+  and blames `TZ`. With `TZ` unset it calls an injected OS-zone source.
+- F4: comment-only `chrono` mentions in `tests/` go to Task 3.
+- F5: the `LocalResult` tests are replaced by gap and fold outcome tests.
+- F6, F10: count and feature name fixed. One `jiff` was confirmed from
+  the crates.io API: `env_logger` 0.11.12 needs `jiff` `^1.0.1`.
+- F7: Task 3 pins `TZ` in `ascii_sweep` and `e6_db_failure`. The merge
+  gate reruns the hostile-`MLM_TZ` check after Tasks 2 and 3 both land.
+- F9: Task 2 gets a non-UTF-8 test.
+- F11: the clock-injection contract dropped, since nothing used it.
+- F12: Task 1 stays one dispatch. The plan names a staged commit order
+  it may use.
+- F8 needs no action.
+- Dropped: U1 (`TZ=PST` and missing tzdata are cases of the declared
+  unknown-`TZ` error), U2 and U3 (declared in spec §3.2 and §3.3; README
+  will mention exit 1 beating exit 2), U4 (dropped in entry 180), U5
+  (the coordinator controls release), U6 (tested, no effect).
+
+### 184. jiff-migration year-9999 edge cut back
+
+Task 1's plan showed the locked week `9999-52` rule costs more than it
+serves. A five-day week breaks the fixed seven-row `week` view, and
+dates near `jiff`'s last instant need fallback code. User chose to cap
+`WEEK_ID` and `MONTH` at year 9998 instead (spec §3.3 amended). Year
+9999 gets the existing out-of-range error for its kind. `DATE` keeps
+1000-9999, since a future date never reaches a range walk.
+
+### 185. jiff-migration consistency review folded
+
+Review: `plans/reports/jiff-migration-consistency.md`, F1-F7.
+
+- F1: Task 2's new CLI test harness removes `MLM_TZ` and pins `TZ` by
+  default. The merge-gate hostile run checks it.
+- F2: Task 2 builds on Task 1's `parse -> (Cli, TimeZone)` and
+  `ParseFailure::Zone`, and only swaps the provider in `main.rs`.
+- F3: Task 2 reuses Task 1's `cli.rs` provider tests.
+- F4: Task 3 merges before Task 2.
+- F5: the coordinator updates AGENTS.md Layout at follow-up. A
+  `coverage-baseline.json` merge conflict keeps the higher value.
+- F6: Task 1 may use `build:` and `test:` for steps that touch only
+  dependencies or tests.
+- F7: stale names, line citations and grep pattern fixed.
+
+### 186. jiff-migration tasks merged
+
+Tasks 1, 3 and 2 merged into `jiff-migration` in that order (0fe30bc,
+04bc2c9, bf3a779). Task 1 shipped with a completion report: one swap
+commit with no bridge module, the edges in their own commit, and jiff
+resolving to 1.0.3. Tasks 2 and 3 shipped as planned. Merge gate on
+the merged tree passed: fmt, clippy, 1083 tests, the same suite with
+`MLM_TZ=Not/AZone TZ=Asia/Tokyo`, and `cargo deny`. A hand check
+confirmed the zone error exits 1 before creating a database. The
+Windows `status_cli` un-ignore and `TZ=Nowhere/Land` on Windows and
+macOS are unverified until CI runs.
+
+### 187. jiff-migration final review and fix pass
+
+Phase 13 ran on Opus, at the user's request. Report:
+`plans/reports/jiff-migration-final-review.md`, verdict
+ship-with-followups.
+
+- F1: spec §3.3 now says `MONTH` accepts 0000-9998, matching the code.
+- F2 not fixed: year-9999 week ids and months keep the existing vague
+  out-of-range text, as accepted in entry 184.
+- F3, F4, F5 closed in a fix pass (`plans/reports/jiff-migration-fixpass.md`).
+  The vacuous zone test is gone, the seed tool resolves the zone through
+  `mlm::zone`, and one doc comment is reflowed.
+- V1: the reviewer's hook refused `cargo deny`. The coordinator ran it
+  on the merged tree, and it passed.
+
+SPEC.md §2.1, §3.6, §3.8, §6.1 and §6.3, README.md and AGENTS.md are
+updated for `jiff` and `MLM_TZ`. Phase 14 was skipped, because the user
+asked to go to release after a clear review.
 
 ## Open questions (still need answers)
 

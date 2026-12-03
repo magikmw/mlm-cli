@@ -13,6 +13,7 @@ fn mlm(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .env_remove("RUST_LOG")
         .output()
         .expect("failed to run mlm binary")
@@ -68,7 +69,11 @@ fn verbose_short_shows_info_and_debug() {
 
 #[test]
 fn echo_current_week() {
-    let id = mlm::date::WeekId::current(chrono::Utc::now().date_naive());
+    let id = mlm::date::WeekId::current(
+        jiff::tz::TimeZone::UTC
+            .to_datetime(jiff::Timestamp::now())
+            .date(),
+    );
     let o = run(&["week", "target", "20h"]);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert_eq!(out(&o), format!("Week {id} target: 20h 00m\n"));

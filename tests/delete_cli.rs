@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use chrono::{NaiveDate, Utc};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use mlm::date::format_date;
 use tempfile::TempDir;
 
@@ -15,6 +17,7 @@ fn mlm(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .env_remove("RUST_LOG")
         .output()
         .expect("failed to run mlm binary")
@@ -42,12 +45,16 @@ fn ok_stdout(db: &Path, args: &[&str]) -> String {
     stdout(&o)
 }
 
+fn utc_today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
+}
+
 /// Run `f(today)` until a run starts and ends on the same UTC date.
-fn on_stable_today(f: impl Fn(NaiveDate)) {
+fn on_stable_today(f: impl Fn(Date)) {
     loop {
-        let today = Utc::now().date_naive();
+        let today = utc_today();
         f(today);
-        if Utc::now().date_naive() == today {
+        if utc_today() == today {
             return;
         }
     }

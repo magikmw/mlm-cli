@@ -18,6 +18,7 @@ fn mlm_tz(db: &Path, args: &[&str]) -> Output {
         .args(args)
         .env("MLM_DB_PATH", db)
         .env("TZ", "UTC")
+        .env_remove("MLM_TZ")
         .output()
         .expect("failed to run mlm binary")
 }
@@ -321,7 +322,11 @@ fn week_layout_with_and_without_a_marked_row() {
 fn status_marker_follows_date_block() {
     let (_d, db) = fresh();
     seed_e7(&db);
-    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let today = jiff::tz::TimeZone::UTC
+        .to_datetime(jiff::Timestamp::now())
+        .date()
+        .strftime("%Y-%m-%d")
+        .to_string();
     seed(&db, &today, "00:00", "start");
     seed(&db, &today, "00:01", "start");
     let o = out(&mlm_tz(&db, &["status"]));

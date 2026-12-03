@@ -1,15 +1,18 @@
 //! Punch and note storage (SPEC.md §2.1, §2.3, §6.1).
 //!
 //! Owns the `Punch`/`PunchKind`/`Note` types and every read/write over
-//! the `punches`/`notes` tables. Every local-to-UTC conversion is generic
-//! over `chrono::TimeZone` and takes the timezone as an explicit
-//! parameter — there is no hidden `chrono::Local` reference and no hidden
-//! `Utc::now()` call anywhere in this module.
+//! the `punches`/`notes` tables. Every local-to-UTC conversion takes the
+//! time zone as an explicit parameter — there is no ambient zone and no
+//! hidden clock read anywhere in this module.
 
 use std::fmt;
 
-use chrono::{DateTime, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Utc};
+use jiff::Timestamp;
+use jiff::civil::{Date, DateTime, Time};
+use jiff::tz::{AmbiguousOffset, TimeZone};
 use rusqlite::Connection;
+
+use crate::time::floor_to_minute;
 
 use crate::date::WeekId;
 
@@ -17,25 +20,32 @@ use crate::date::WeekId;
 /// `2026-09-12T13:05:00Z` — fixed-width, zero-padded, `Z`-suffixed.
 /// `punches_for_date`'s `ORDER BY at_utc` (a lexical comparison on a
 /// `TEXT` column) is only chronologically correct because every row uses
-/// this exact format. Never call `to_rfc3339()` or `DateTime`'s default
-/// `Display`/`to_string()` on the write path.
+/// this exact format. `Timestamp`'s `Display` and `to_string()` are RFC
+/// 3339 and may print fractional seconds, so the write path never uses
+/// them.
 const UTC_FMT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
-fn fmt_utc(dt: DateTime<Utc>) -> String {
-    dt.format(UTC_FMT).to_string()
+/// Canonical local-date text format (§2.3).
+const DATE_FMT: &str = "%Y-%m-%d";
+
+fn fmt_utc(at: Timestamp) -> String {
+    at.strftime(UTC_FMT).to_string()
 }
 
-fn parse_utc(s: &str, column: &'static str) -> Result<DateTime<Utc>, StorageError> {
-    DateTime::parse_from_rfc3339(s)
-        .map(|dt| dt.with_timezone(&Utc))
+fn fmt_date(d: Date) -> String {
+    d.strftime(DATE_FMT).to_string()
+}
+
+fn parse_utc(s: &str, column: &'static str) -> Result<Timestamp, StorageError> {
+    s.parse::<Timestamp>()
         .map_err(|_| StorageError::CorruptRow {
             column,
             value: s.to_string(),
         })
 }
 
-fn parse_date(s: &str, column: &'static str) -> Result<NaiveDate, StorageError> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|_| StorageError::CorruptRow {
+fn parse_date(s: &str, column: &'static str) -> Result<Date, StorageError> {
+    Date::strptime(DATE_FMT, s).map_err(|_| StorageError::CorruptRow {
         column,
         value: s.to_string(),
     })
@@ -96,12 +106,12 @@ pub struct Punch {
 
     /// The instant, in UTC. Minute-granular: seconds and nanoseconds are
     /// always zero (§4.1).
-    pub at_utc: DateTime<Utc>,
+    pub at_utc: Timestamp,
 
     /// The local calendar date this punch belongs to (§2.1/§2.3). Not
     /// derivable from `at_utc` by string slicing — its own stored column,
     /// computed app-side at insert.
-    pub date: NaiveDate,
+    pub date: Date,
 
     /// Whether this is a `start` or an `end` event (§1.3).
     pub kind: PunchKind,
@@ -115,7 +125,7 @@ pub struct Note {
 
     /// The local calendar date this note is attached to (§2.3) — a note
     /// is attached to a day, not an instant, so there is no `at_utc`.
-    pub date: NaiveDate,
+    pub date: Date,
 
     /// The note text, already trimmed of leading/trailing whitespace
     /// (§2.3). Never empty (§6.1 rejects that at insert).
@@ -123,7 +133,7 @@ pub struct Note {
 
     /// `notes.created_at_utc` — the primary insertion-order sort key for
     /// same-day notes (§2.3). Not displayed anywhere in MVP output.
-    pub created_at_utc: DateTime<Utc>,
+    pub created_at_utc: Timestamp,
 }
 
 /// Failures surfaced by this module.
@@ -144,7 +154,7 @@ pub enum StorageError {
     /// §2.1's spring-forward gap: the given local wall-clock time does
     /// not correspond to any real instant on that date in `tz`. Nothing
     /// was written.
-    NonexistentLocalTime { local: NaiveDateTime },
+    NonexistentLocalTime { local: DateTime },
 
     /// A delete was attempted against an internal id that doesn't exist
     /// (already deleted, or external DB tampering — SPEC.md §2.2 puts
@@ -166,7 +176,8 @@ impl fmt::Display for StorageError {
             }
             StorageError::NonexistentLocalTime { local } => write!(
                 f,
-                "local time {local} does not exist (spring-forward DST gap)"
+                "local time {} does not exist (spring-forward DST gap)",
+                local.strftime("%Y-%m-%d %H:%M:%S")
             ),
             StorageError::NotFound { id } => write!(f, "no row found with id {id}"),
         }
@@ -193,62 +204,49 @@ impl From<rusqlite::Error> for StorageError {
 
 /// Write-path core: local wall-clock `(date, time)` in `tz` → `(at_utc,
 /// date)`, per §4.1's step-by-step conversion.
-fn to_utc_and_date<Tz: TimeZone>(
-    local_date: NaiveDate,
-    local_time: NaiveTime,
-    tz: &Tz,
-) -> Result<(DateTime<Utc>, NaiveDate), StorageError> {
+fn to_utc_and_date(
+    local_date: Date,
+    local_time: Time,
+    tz: &TimeZone,
+) -> Result<(Timestamp, Date), StorageError> {
     // Force minute granularity defensively (§4.1): "no seconds precision
-    // anywhere". Setting second/nanosecond to 0 on any valid `NaiveTime`
-    // is always representable, so these are not fallible in practice.
-    let local_time = local_time
-        .with_second(0)
-        .expect("second 0 is always a valid NaiveTime component")
-        .with_nanosecond(0)
-        .expect("nanosecond 0 is always a valid NaiveTime component");
-    let naive_local = local_date.and_time(local_time);
+    // anywhere".
+    let local_time = Time::new(local_time.hour(), local_time.minute(), 0, 0)
+        .expect("hour and minute of a valid Time form a valid Time");
+    let local = local_date.to_datetime(local_time);
 
-    let candidates = tz.from_local_datetime(&naive_local);
-    let resolved = real_instant(candidates, naive_local, tz)
-        .ok_or(StorageError::NonexistentLocalTime { local: naive_local })?;
-
-    let at_utc = resolved.with_timezone(&Utc);
+    let at_utc = real_instant(local, tz).ok_or(StorageError::NonexistentLocalTime { local })?;
     // Deliberately round-tripped through the timezone rather than reusing
     // `local_date` verbatim — §2.3 specifies `date` as "computed app-side
     // at insert from `at_utc` + local timezone".
-    let date = at_utc.with_timezone(tz).date_naive();
+    let date = tz.to_datetime(at_utc).date();
     Ok((at_utc, date))
 }
 
-/// The earliest candidate that reads back in `tz` as the typed
-/// `naive_local` (§2.1). Unix `Local` can offer one that does not, at
-/// 03:00 on fall-back or 02:00 on spring-forward. `None` means the time
-/// does not exist.
-fn real_instant<Tz: TimeZone>(
-    candidates: LocalResult<DateTime<Tz>>,
-    naive_local: NaiveDateTime,
-    tz: &Tz,
-) -> Option<DateTime<Tz>> {
-    let all = match candidates {
-        LocalResult::Single(a) => vec![a],
-        LocalResult::Ambiguous(a, b) => vec![a, b],
-        LocalResult::None => vec![],
-    };
-    all.into_iter()
-        .filter(|c| tz.from_utc_datetime(&c.naive_utc()).naive_local() == naive_local)
-        .min()
+/// The instant `local` names in `tz` (§2.1). A repeated local time takes
+/// the earlier pass. `None` means a DST gap skipped the time.
+fn real_instant(local: DateTime, tz: &TimeZone) -> Option<Timestamp> {
+    let ambiguous = tz.to_ambiguous_timestamp(local);
+    match ambiguous.offset() {
+        AmbiguousOffset::Gap { .. } => None,
+        AmbiguousOffset::Unambiguous { .. } | AmbiguousOffset::Fold { .. } => Some(
+            ambiguous
+                .earlier()
+                .expect("a typed local time on an accepted date is a valid instant"),
+        ),
+    }
 }
 
 /// Build a `Punch` from a local wall-clock date/time without touching a
 /// DB. Uses the same conversion path `insert_punch` uses, so hand-built
 /// fixtures (`stint.rs`'s tests) cannot drift from what real storage
 /// produces.
-pub fn punch_from_local<Tz: TimeZone>(
+pub fn punch_from_local(
     id: i64,
     kind: PunchKind,
-    local_date: NaiveDate,
-    local_time: NaiveTime,
-    tz: &Tz,
+    local_date: Date,
+    local_time: Time,
+    tz: &TimeZone,
 ) -> Result<Punch, StorageError> {
     let (at_utc, date) = to_utc_and_date(local_date, local_time, tz)?;
     Ok(Punch {
@@ -261,21 +259,17 @@ pub fn punch_from_local<Tz: TimeZone>(
 
 /// Insert a start/end punch for a local wall-clock date+time (§2.1).
 /// Returns the new row's `id`.
-pub fn insert_punch<Tz: TimeZone>(
+pub fn insert_punch(
     conn: &Connection,
     kind: PunchKind,
-    local_date: NaiveDate,
-    local_time: NaiveTime,
-    tz: &Tz,
+    local_date: Date,
+    local_time: Time,
+    tz: &TimeZone,
 ) -> Result<i64, StorageError> {
     let (at_utc, date) = to_utc_and_date(local_date, local_time, tz)?;
     conn.execute(
         "INSERT INTO punches (at_utc, \"date\", kind) VALUES (?1, ?2, ?3)",
-        (
-            fmt_utc(at_utc),
-            date.format("%Y-%m-%d").to_string(),
-            kind.as_str(),
-        ),
+        (fmt_utc(at_utc), fmt_date(date), kind.as_str()),
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -306,29 +300,21 @@ fn normalize_newlines(s: &str) -> String {
 /// `body` is raw user text; rejected (§6.1) if empty or whitespace-only
 /// *before* trimming, otherwise trimmed and stored. `now_utc` is the
 /// injected current instant used for `created_at_utc` (never a hidden
-/// `Utc::now()`). Returns the new row's `id`.
+/// a clock read). Returns the new row's `id`.
 pub fn insert_note(
     conn: &Connection,
-    local_date: NaiveDate,
+    local_date: Date,
     body: &str,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) -> Result<i64, StorageError> {
     if body.trim().is_empty() {
         return Err(StorageError::EmptyNote);
     }
     let stored = normalize_newlines(body.trim());
-    let now_utc = now_utc
-        .with_second(0)
-        .expect("second 0 is always valid")
-        .with_nanosecond(0)
-        .expect("nanosecond 0 is always valid");
+    let now_utc = floor_to_minute(now_utc);
     conn.execute(
         "INSERT INTO notes (\"date\", body, created_at_utc) VALUES (?1, ?2, ?3)",
-        (
-            local_date.format("%Y-%m-%d").to_string(),
-            stored,
-            fmt_utc(now_utc),
-        ),
+        (fmt_date(local_date), stored, fmt_utc(now_utc)),
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -337,14 +323,14 @@ pub fn insert_note(
 /// local date, atomically (§6.1: a rejected note leaves no orphaned
 /// punch). Validates the note body before opening any transaction, so
 /// rejection costs nothing and nothing is ever written on that path.
-pub fn insert_punch_with_note<Tz: TimeZone>(
+pub fn insert_punch_with_note(
     conn: &mut Connection,
     kind: PunchKind,
-    local_date: NaiveDate,
-    local_time: NaiveTime,
-    tz: &Tz,
+    local_date: Date,
+    local_time: Time,
+    tz: &TimeZone,
     note_body: Option<&str>,
-    now_utc: DateTime<Utc>,
+    now_utc: Timestamp,
 ) -> Result<(i64, Option<i64>), StorageError> {
     if let Some(body) = note_body
         && body.trim().is_empty()
@@ -384,12 +370,12 @@ fn punch_from_row(
 /// identical instant are broken first by kind (`start` before `end`), then
 /// by `id` (insertion order) — SPEC.md §4.3 step 1. Empty `Vec`, never
 /// an error, for a date with no rows.
-pub fn punches_for_date(conn: &Connection, date: NaiveDate) -> Result<Vec<Punch>, StorageError> {
+pub fn punches_for_date(conn: &Connection, date: Date) -> Result<Vec<Punch>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, at_utc, \"date\", kind FROM punches WHERE \"date\" = ?1 \
          ORDER BY at_utc ASC, CASE kind WHEN 'start' THEN 0 ELSE 1 END ASC, id ASC",
     )?;
-    let rows = stmt.query_map((date.format("%Y-%m-%d").to_string(),), map_punch_row)?;
+    let rows = stmt.query_map((fmt_date(date),), map_punch_row)?;
     let mut out = Vec::new();
     for row in rows {
         let (id, at_utc, date, kind) = row?;
@@ -402,21 +388,15 @@ pub fn punches_for_date(conn: &Connection, date: NaiveDate) -> Result<Vec<Punch>
 /// same ordering contract as `punches_for_date` extended across dates.
 pub fn punches_in_range(
     conn: &Connection,
-    from: NaiveDate,
-    to: NaiveDate,
+    from: Date,
+    to: Date,
 ) -> Result<Vec<Punch>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, at_utc, \"date\", kind FROM punches \
          WHERE \"date\" BETWEEN ?1 AND ?2 \
          ORDER BY \"date\" ASC, at_utc ASC, CASE kind WHEN 'start' THEN 0 ELSE 1 END ASC, id ASC",
     )?;
-    let rows = stmt.query_map(
-        (
-            from.format("%Y-%m-%d").to_string(),
-            to.format("%Y-%m-%d").to_string(),
-        ),
-        map_punch_row,
-    )?;
+    let rows = stmt.query_map((fmt_date(from), fmt_date(to)), map_punch_row)?;
     let mut out = Vec::new();
     for row in rows {
         let (id, at_utc, date, kind) = row?;
@@ -467,12 +447,12 @@ fn note_from_row(
 /// All notes for a local calendar date, in insertion order
 /// (`created_at_utc ASC, id ASC`). Empty `Vec`, never an error, for a
 /// date with no rows.
-pub fn notes_for_date(conn: &Connection, date: NaiveDate) -> Result<Vec<Note>, StorageError> {
+pub fn notes_for_date(conn: &Connection, date: Date) -> Result<Vec<Note>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, \"date\", body, created_at_utc FROM notes \
          WHERE \"date\" = ?1 ORDER BY created_at_utc ASC, id ASC",
     )?;
-    let rows = stmt.query_map((date.format("%Y-%m-%d").to_string(),), map_note_row)?;
+    let rows = stmt.query_map((fmt_date(date),), map_note_row)?;
     let mut out = Vec::new();
     for row in rows {
         let (id, date, body, created_at_utc) = row?;
@@ -485,23 +465,13 @@ pub fn notes_for_date(conn: &Connection, date: NaiveDate) -> Result<Vec<Note>, S
 /// ascending by date, then in insertion order (`created_at_utc ASC, id
 /// ASC`) within a date, the order `notes_for_date` uses. Empty `Vec` for
 /// a range with no rows, or when `from > to`.
-pub fn notes_in_range(
-    conn: &Connection,
-    from: NaiveDate,
-    to: NaiveDate,
-) -> Result<Vec<Note>, StorageError> {
+pub fn notes_in_range(conn: &Connection, from: Date, to: Date) -> Result<Vec<Note>, StorageError> {
     let mut stmt = conn.prepare(
         "SELECT id, \"date\", body, created_at_utc FROM notes \
          WHERE \"date\" BETWEEN ?1 AND ?2 \
          ORDER BY \"date\" ASC, created_at_utc ASC, id ASC",
     )?;
-    let rows = stmt.query_map(
-        (
-            from.format("%Y-%m-%d").to_string(),
-            to.format("%Y-%m-%d").to_string(),
-        ),
-        map_note_row,
-    )?;
+    let rows = stmt.query_map((fmt_date(from), fmt_date(to)), map_note_row)?;
     let mut out = Vec::new();
     for row in rows {
         let (id, date, body, created_at_utc) = row?;
@@ -533,7 +503,7 @@ pub fn delete_note(conn: &Connection, id: i64) -> Result<Note, StorageError> {
 
 /// The earliest local date with any punch or note data, across all
 /// history. `None` if the database is empty.
-pub fn earliest_data_date(conn: &Connection) -> Result<Option<NaiveDate>, StorageError> {
+pub fn earliest_data_date(conn: &Connection) -> Result<Option<Date>, StorageError> {
     let min: Option<String> = conn.query_row(
         "SELECT MIN(d) FROM ( \
             SELECT \"date\" AS d FROM punches \
@@ -580,9 +550,8 @@ pub fn week_targets_in_range(
 mod tests {
     use super::*;
     use crate::db;
-    use chrono::TimeZone;
-    use chrono_tz::UTC as TZ_UTC;
-    use chrono_tz::{America::New_York as TZ_NY, Europe::Warsaw as TZ_WARSAW};
+    use crate::test_support::{GAP_AT_MIDNIGHT_RULE, new_york, ts, warsaw, zone};
+    use jiff::civil;
 
     fn test_db() -> Connection {
         let mut conn = Connection::open_in_memory().expect("open in-memory db");
@@ -590,16 +559,16 @@ mod tests {
         conn
     }
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).expect("valid date")
+    fn d(y: i32, m: u32, day: u32) -> Date {
+        Date::new(y as i16, m as i8, day as i8).expect("valid date")
     }
 
-    fn t(h: u32, m: u32) -> NaiveTime {
-        NaiveTime::from_hms_opt(h, m, 0).expect("valid time")
+    fn t(h: u32, m: u32) -> Time {
+        Time::new(h as i8, m as i8, 0, 0).expect("valid time")
     }
 
-    fn utc(y: i32, mo: u32, day: u32, h: u32, mi: u32, s: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(y, mo, day, h, mi, s).unwrap()
+    fn utc(y: i32, mo: u32, day: u32, h: u32, mi: u32, s: u32) -> Timestamp {
+        ts(y, mo, day, h, mi, s)
     }
 
     fn raw_kind(conn: &Connection, id: i64) -> String {
@@ -629,7 +598,7 @@ mod tests {
     #[test]
     fn start_punch_round_trips_in_winter_offset() {
         let conn = test_db();
-        let id = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 5), &TZ_WARSAW)
+        let id = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 5), &warsaw())
             .expect("insert");
         let punches = punches_for_date(&conn, d(2026, 1, 15)).expect("read");
         assert_eq!(punches.len(), 1);
@@ -643,7 +612,7 @@ mod tests {
     #[test]
     fn end_punch_round_trips_in_summer_offset() {
         let conn = test_db();
-        insert_punch(&conn, PunchKind::End, d(2026, 7, 15), t(17, 30), &TZ_WARSAW).expect("insert");
+        insert_punch(&conn, PunchKind::End, d(2026, 7, 15), t(17, 30), &warsaw()).expect("insert");
         let punches = punches_for_date(&conn, d(2026, 7, 15)).expect("read");
         assert_eq!(punches.len(), 1);
         assert_eq!(punches[0].kind, PunchKind::End);
@@ -659,26 +628,19 @@ mod tests {
             &conn,
             PunchKind::Start,
             d(2026, 1, 15),
-            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            &TZ_WARSAW,
+            civil::time(9, 0, 0, 0),
+            &warsaw(),
         )
         .expect("insert");
         let punches = punches_for_date(&conn, d(2026, 1, 15)).expect("read");
-        assert_eq!(punches[0].at_utc.format("%M").to_string(), "00");
+        assert_eq!(punches[0].at_utc.strftime("%M").to_string(), "00");
     }
 
     // P4
     #[test]
     fn midnight_boundary_local_date_differs_from_utc_date() {
         let conn = test_db();
-        insert_punch(
-            &conn,
-            PunchKind::Start,
-            d(2026, 7, 15),
-            t(0, 30),
-            &TZ_WARSAW,
-        )
-        .expect("insert");
+        insert_punch(&conn, PunchKind::Start, d(2026, 7, 15), t(0, 30), &warsaw()).expect("insert");
         let punches = punches_for_date(&conn, d(2026, 7, 15)).expect("read");
         assert_eq!(punches.len(), 1);
         assert_eq!(punches[0].at_utc, utc(2026, 7, 14, 22, 30, 0));
@@ -689,11 +651,75 @@ mod tests {
     #[test]
     fn midnight_boundary_negative_offset() {
         let conn = test_db();
-        insert_punch(&conn, PunchKind::Start, d(2026, 7, 15), t(23, 30), &TZ_NY).expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 7, 15),
+            t(23, 30),
+            &new_york(),
+        )
+        .expect("insert");
         let punches = punches_for_date(&conn, d(2026, 7, 15)).expect("read");
         assert_eq!(punches.len(), 1);
         assert_eq!(punches[0].at_utc, utc(2026, 7, 16, 3, 30, 0));
         assert_eq!(punches[0].date, d(2026, 7, 15));
+    }
+
+    #[test]
+    fn new_york_rule_zone_uses_each_instants_offset() {
+        let z = new_york();
+        let january = punch_from_local(1, PunchKind::Start, d(2026, 1, 15), t(23, 30), &z)
+            .expect("real time");
+        assert_eq!(january.at_utc, utc(2026, 1, 16, 4, 30, 0));
+        assert_eq!(january.date, d(2026, 1, 15));
+    }
+
+    #[test]
+    fn punch_at_the_day_start_and_the_gap_boundary() {
+        let z = zone(GAP_AT_MIDNIGHT_RULE);
+        let at = |date, h, m| punch_from_local(1, PunchKind::Start, date, t(h, m), &z);
+        let first = at(d(2026, 3, 29), 1, 0).expect("first minute after the gap");
+        assert_eq!(first.at_utc, utc(2026, 3, 29, 5, 0, 0));
+        assert_eq!(first.date, d(2026, 3, 29));
+        for (h, m) in [(0, 59), (0, 30)] {
+            assert!(matches!(
+                at(d(2026, 3, 29), h, m),
+                Err(StorageError::NonexistentLocalTime { .. })
+            ));
+        }
+        let last = at(d(2026, 3, 28), 23, 59).expect("last minute before the gap");
+        assert_eq!(last.at_utc, utc(2026, 3, 29, 4, 59, 0));
+        assert_eq!(last.date, d(2026, 3, 28));
+    }
+
+    #[test]
+    fn gap_error_text_uses_a_space_not_a_t() {
+        let err = StorageError::NonexistentLocalTime {
+            local: d(2026, 3, 29).to_datetime(t(2, 30)),
+        };
+        assert_eq!(
+            err.to_string(),
+            "local time 2026-03-29 02:30:00 does not exist (spring-forward DST gap)"
+        );
+    }
+
+    #[test]
+    fn fmt_and_parse_utc_round_trip_and_reject_garbage() {
+        let at = utc(2026, 9, 12, 13, 5, 0);
+        assert_eq!(fmt_utc(at), "2026-09-12T13:05:00Z");
+        assert_eq!(parse_utc("2026-09-12T13:05:00Z", "at_utc").unwrap(), at);
+        assert!(matches!(
+            parse_utc("2026-09-12 13:05", "at_utc"),
+            Err(StorageError::CorruptRow {
+                column: "at_utc",
+                ..
+            })
+        ));
+        assert_eq!(fmt_date(d(2026, 9, 12)), "2026-09-12");
+        assert!(matches!(
+            parse_date("2026-13-40", "date"),
+            Err(StorageError::CorruptRow { column: "date", .. })
+        ));
     }
 
     // P6
@@ -701,16 +727,9 @@ mod tests {
     fn read_filters_by_local_date_not_utc_date() {
         let conn = test_db();
         // 2026-07-15 00:30 Warsaw -> 2026-07-14T22:30:00Z, local date 07-15.
-        insert_punch(
-            &conn,
-            PunchKind::Start,
-            d(2026, 7, 15),
-            t(0, 30),
-            &TZ_WARSAW,
-        )
-        .expect("insert");
+        insert_punch(&conn, PunchKind::Start, d(2026, 7, 15), t(0, 30), &warsaw()).expect("insert");
         // 2026-07-14 23:00 Warsaw -> 2026-07-14T21:00:00Z, local date 07-14.
-        insert_punch(&conn, PunchKind::End, d(2026, 7, 14), t(23, 0), &TZ_WARSAW).expect("insert");
+        insert_punch(&conn, PunchKind::End, d(2026, 7, 14), t(23, 0), &warsaw()).expect("insert");
 
         let on_15 = punches_for_date(&conn, d(2026, 7, 15)).expect("read");
         let on_14 = punches_for_date(&conn, d(2026, 7, 14)).expect("read");
@@ -724,7 +743,7 @@ mod tests {
     #[test]
     fn stored_date_equals_requested_local_date_plain_case() {
         let conn = test_db();
-        insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 5), &TZ_WARSAW).expect("insert");
+        insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 5), &warsaw()).expect("insert");
         let punches = punches_for_date(&conn, d(2026, 1, 15)).expect("read");
         assert_eq!(punches[0].date, d(2026, 1, 15));
     }
@@ -741,7 +760,7 @@ mod tests {
     #[test]
     fn stored_at_utc_and_date_are_exact_byte_strings() {
         let conn = test_db();
-        let id = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 5), &TZ_WARSAW)
+        let id = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 5), &warsaw())
             .expect("insert");
         assert_eq!(raw_at_utc(&conn, id), "2026-01-15T08:05:00Z");
         assert_eq!(raw_date(&conn, id), "2026-01-15");
@@ -751,10 +770,22 @@ mod tests {
     #[test]
     fn kind_round_trips_to_exact_lowercase_literal() {
         let conn = test_db();
-        let start_id = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 0), &TZ_UTC)
-            .expect("insert");
-        let end_id =
-            insert_punch(&conn, PunchKind::End, d(2026, 1, 15), t(10, 0), &TZ_UTC).expect("insert");
+        let start_id = insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        let end_id = insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 1, 15),
+            t(10, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         assert_eq!(raw_kind(&conn, start_id), "start");
         assert_eq!(raw_kind(&conn, end_id), "end");
     }
@@ -765,15 +796,43 @@ mod tests {
     #[test]
     fn punches_sorted_by_instant_regardless_of_insertion_order() {
         let conn = test_db();
-        insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 0), &TZ_UTC).expect("insert");
-        insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(14, 0), &TZ_UTC).expect("insert");
-        insert_punch(&conn, PunchKind::End, d(2026, 1, 15), t(18, 0), &TZ_UTC).expect("insert");
-        insert_punch(&conn, PunchKind::End, d(2026, 1, 15), t(13, 0), &TZ_UTC).expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(14, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 1, 15),
+            t(18, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 1, 15),
+            t(13, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
 
         let punches = punches_for_date(&conn, d(2026, 1, 15)).expect("read");
         let seq: Vec<(PunchKind, u32)> = punches
             .iter()
-            .map(|p| (p.kind, p.at_utc.format("%H").to_string().parse().unwrap()))
+            .map(|p| (p.kind, p.at_utc.strftime("%H").to_string().parse().unwrap()))
             .collect();
         assert_eq!(
             seq,
@@ -790,10 +849,22 @@ mod tests {
     #[test]
     fn identical_instants_tiebreak_by_kind_then_insertion_order() {
         let conn = test_db();
-        let start_id = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(12, 0), &TZ_UTC)
-            .expect("insert");
-        let end_id =
-            insert_punch(&conn, PunchKind::End, d(2026, 1, 15), t(12, 0), &TZ_UTC).expect("insert");
+        let start_id = insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(12, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        let end_id = insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 1, 15),
+            t(12, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         let punches = punches_for_date(&conn, d(2026, 1, 15)).expect("read");
         assert_eq!(
             punches.iter().map(|p| p.kind).collect::<Vec<_>>(),
@@ -807,10 +878,22 @@ mod tests {
         // `Start`): the read must still put `Start` first — kind is the
         // tiebreak, not insertion order (SPEC.md §4.3 step 1).
         let conn2 = test_db();
-        let end_id2 = insert_punch(&conn2, PunchKind::End, d(2026, 1, 15), t(12, 0), &TZ_UTC)
-            .expect("insert");
-        let start_id2 = insert_punch(&conn2, PunchKind::Start, d(2026, 1, 15), t(12, 0), &TZ_UTC)
-            .expect("insert");
+        let end_id2 = insert_punch(
+            &conn2,
+            PunchKind::End,
+            d(2026, 1, 15),
+            t(12, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        let start_id2 = insert_punch(
+            &conn2,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(12, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         let punches2 = punches_for_date(&conn2, d(2026, 1, 15)).expect("read");
         assert_eq!(
             punches2.iter().map(|p| p.kind).collect::<Vec<_>>(),
@@ -1029,7 +1112,7 @@ mod tests {
             PunchKind::Start,
             d(2026, 1, 15),
             t(9, 0),
-            &TZ_UTC,
+            &TimeZone::UTC,
             Some("line one\nline two"),
             utc(2026, 1, 15, 9, 0, 0),
         )
@@ -1088,7 +1171,7 @@ mod tests {
             PunchKind::Start,
             d(2026, 1, 15),
             t(9, 0),
-            &TZ_UTC,
+            &TimeZone::UTC,
             Some("   "),
             utc(2026, 1, 15, 9, 0, 0),
         );
@@ -1105,7 +1188,7 @@ mod tests {
             PunchKind::Start,
             d(2026, 1, 15),
             t(9, 0),
-            &TZ_UTC,
+            &TimeZone::UTC,
             Some("  hello  "),
             utc(2026, 1, 15, 9, 0, 0),
         )
@@ -1127,7 +1210,7 @@ mod tests {
             PunchKind::End,
             d(2026, 1, 15),
             t(17, 0),
-            &TZ_UTC,
+            &TimeZone::UTC,
             None,
             utc(2026, 1, 15, 17, 0, 0),
         )
@@ -1210,7 +1293,14 @@ mod tests {
         assert!(punches.is_empty());
 
         let conn2 = test_db();
-        insert_punch(&conn2, PunchKind::Start, d(2026, 1, 15), t(9, 0), &TZ_UTC).expect("insert");
+        insert_punch(
+            &conn2,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         let notes2 = notes_for_date(&conn2, d(2026, 1, 15)).unwrap();
         let punches2 = punches_for_date(&conn2, d(2026, 1, 15)).unwrap();
         assert!(notes2.is_empty());
@@ -1223,22 +1313,8 @@ mod tests {
     #[test]
     fn dst_spring_forward_different_dates_use_own_offsets() {
         let conn = test_db();
-        insert_punch(
-            &conn,
-            PunchKind::Start,
-            d(2026, 3, 28),
-            t(12, 0),
-            &TZ_WARSAW,
-        )
-        .expect("insert");
-        insert_punch(
-            &conn,
-            PunchKind::Start,
-            d(2026, 3, 30),
-            t(12, 0),
-            &TZ_WARSAW,
-        )
-        .expect("insert");
+        insert_punch(&conn, PunchKind::Start, d(2026, 3, 28), t(12, 0), &warsaw()).expect("insert");
+        insert_punch(&conn, PunchKind::Start, d(2026, 3, 30), t(12, 0), &warsaw()).expect("insert");
 
         let before = punches_for_date(&conn, d(2026, 3, 28)).unwrap();
         let after = punches_for_date(&conn, d(2026, 3, 30)).unwrap();
@@ -1251,7 +1327,7 @@ mod tests {
         // DST offset change = 47 (direct subtraction of the two asserted
         // instants above).
         let gap = after[0].at_utc - before[0].at_utc;
-        assert_eq!(gap.num_hours(), 47);
+        assert_eq!(gap.as_hours(), 47);
     }
 
     // D2
@@ -1259,16 +1335,9 @@ mod tests {
     fn dst_order_holds_across_transition_within_one_date() {
         let conn = test_db();
         // Still UTC+1: 2026-03-29 01:30 Warsaw -> 2026-03-29T00:30:00Z.
-        insert_punch(
-            &conn,
-            PunchKind::Start,
-            d(2026, 3, 29),
-            t(1, 30),
-            &TZ_WARSAW,
-        )
-        .expect("insert");
+        insert_punch(&conn, PunchKind::Start, d(2026, 3, 29), t(1, 30), &warsaw()).expect("insert");
         // Already UTC+2: 2026-03-29 03:30 Warsaw -> 2026-03-29T01:30:00Z.
-        insert_punch(&conn, PunchKind::End, d(2026, 3, 29), t(3, 30), &TZ_WARSAW).expect("insert");
+        insert_punch(&conn, PunchKind::End, d(2026, 3, 29), t(3, 30), &warsaw()).expect("insert");
 
         let punches = punches_for_date(&conn, d(2026, 3, 29)).expect("read");
         assert_eq!(punches.len(), 2);
@@ -1279,7 +1348,7 @@ mod tests {
         assert!(punches.iter().all(|p| p.date == d(2026, 3, 29)));
 
         let gap = punches[1].at_utc - punches[0].at_utc;
-        assert_eq!(gap.num_minutes(), 60);
+        assert_eq!(gap.as_mins(), 60);
     }
 
     // D3
@@ -1291,7 +1360,7 @@ mod tests {
             PunchKind::Start,
             d(2026, 10, 25),
             t(2, 30),
-            &TZ_WARSAW,
+            &warsaw(),
         )
         .expect("ambiguous time should resolve, not error");
         let punches = punches_for_date(&conn, d(2026, 10, 25)).unwrap();
@@ -1301,46 +1370,32 @@ mod tests {
         assert_eq!(punches[0].date, d(2026, 10, 25));
     }
 
-    fn warsaw(at: DateTime<Utc>) -> DateTime<chrono_tz::Tz> {
-        at.with_timezone(&TZ_WARSAW)
+    #[test]
+    fn real_instant_takes_the_earlier_pass_of_a_fold() {
+        let z = warsaw();
+        let at = |h, m| real_instant(d(2026, 10, 25).to_datetime(t(h, m)), &z);
+        assert_eq!(at(2, 30), Some(utc(2026, 10, 25, 0, 30, 0)));
+        assert_eq!(at(2, 0), Some(utc(2026, 10, 25, 0, 0, 0)));
+        assert_eq!(at(2, 59), Some(utc(2026, 10, 25, 0, 59, 0)));
     }
 
     #[test]
-    fn real_instant_takes_the_earlier_of_two_real_candidates() {
-        let typed = d(2026, 10, 25).and_time(t(2, 30));
-        let first = warsaw(utc(2026, 10, 25, 0, 30, 0));
-        let second = warsaw(utc(2026, 10, 25, 1, 30, 0));
-        for candidates in [
-            LocalResult::Ambiguous(first, second),
-            LocalResult::Ambiguous(second, first),
-        ] {
-            assert_eq!(real_instant(candidates, typed, &TZ_WARSAW), Some(first));
-        }
+    fn real_instant_is_unique_after_the_fold() {
+        let z = warsaw();
+        let at = |h, m| real_instant(d(2026, 10, 25).to_datetime(t(h, m)), &z);
+        assert_eq!(at(3, 0), Some(utc(2026, 10, 25, 2, 0, 0)));
+        assert_eq!(at(3, 1), Some(utc(2026, 10, 25, 2, 1, 0)));
     }
 
-    // Unix `Local` lists 03:00+02:00 (01:00Z, which reads back as 02:00)
-    // beside the real 03:00+01:00 on the fall-back day.
     #[test]
-    fn real_instant_drops_a_candidate_with_another_wall_time() {
-        let typed = d(2026, 10, 25).and_time(t(3, 0));
-        let bogus = warsaw(utc(2026, 10, 25, 1, 0, 0));
-        let real = warsaw(utc(2026, 10, 25, 2, 0, 0));
-        for candidates in [
-            LocalResult::Ambiguous(bogus, real),
-            LocalResult::Ambiguous(real, bogus),
-        ] {
-            assert_eq!(real_instant(candidates, typed, &TZ_WARSAW), Some(real));
-        }
-    }
-
-    // Unix `Local` returns 02:00+01:00 (01:00Z, which reads back as 03:00)
-    // as the only candidate at the start of the spring-forward gap.
-    #[test]
-    fn real_instant_rejects_a_lone_candidate_with_another_wall_time() {
-        let typed = d(2026, 3, 29).and_time(t(2, 0));
-        let bogus = LocalResult::Single(warsaw(utc(2026, 3, 29, 1, 0, 0)));
-        assert_eq!(real_instant(bogus, typed, &TZ_WARSAW), None);
-        assert_eq!(real_instant(LocalResult::None, typed, &TZ_WARSAW), None);
+    fn real_instant_rejects_every_minute_of_a_gap() {
+        let z = warsaw();
+        let at = |h, m| real_instant(d(2026, 3, 29).to_datetime(t(h, m)), &z);
+        assert_eq!(at(2, 0), None);
+        assert_eq!(at(2, 30), None);
+        assert_eq!(at(2, 59), None);
+        assert_eq!(at(1, 59), Some(utc(2026, 3, 29, 0, 59, 0)));
+        assert_eq!(at(3, 0), Some(utc(2026, 3, 29, 1, 0, 0)));
     }
 
     #[test]
@@ -1355,7 +1410,7 @@ mod tests {
             (d(2027, 3, 28), t(3, 0), utc(2027, 3, 28, 1, 0, 0)),
         ];
         for (date, time, at_utc) in cases {
-            let p = punch_from_local(1, PunchKind::Start, date, time, &TZ_WARSAW).expect("real");
+            let p = punch_from_local(1, PunchKind::Start, date, time, &warsaw()).expect("real");
             assert_eq!((p.at_utc, p.date), (at_utc, date), "{date} {time}");
         }
     }
@@ -1363,11 +1418,11 @@ mod tests {
     #[test]
     fn dst_gap_minutes_are_nonexistent() {
         for time in [t(2, 0), t(2, 30), t(2, 59)] {
-            let err = punch_from_local(1, PunchKind::Start, d(2027, 3, 28), time, &TZ_WARSAW)
+            let err = punch_from_local(1, PunchKind::Start, d(2027, 3, 28), time, &warsaw())
                 .expect_err("gap minute");
             assert!(
                 matches!(err, StorageError::NonexistentLocalTime { local }
-                    if local == d(2027, 3, 28).and_time(time)),
+                    if local == d(2027, 3, 28).to_datetime(time)),
                 "{time}: {err:?}"
             );
         }
@@ -1382,7 +1437,7 @@ mod tests {
             PunchKind::Start,
             d(2026, 10, 24),
             t(12, 0),
-            &TZ_WARSAW,
+            &warsaw(),
         )
         .expect("insert");
         insert_punch(
@@ -1390,7 +1445,7 @@ mod tests {
             PunchKind::Start,
             d(2026, 10, 26),
             t(12, 0),
-            &TZ_WARSAW,
+            &warsaw(),
         )
         .expect("insert");
 
@@ -1404,13 +1459,7 @@ mod tests {
     #[test]
     fn dst_spring_forward_gap_is_a_hard_error_and_writes_nothing() {
         let conn = test_db();
-        let err = insert_punch(
-            &conn,
-            PunchKind::Start,
-            d(2026, 3, 29),
-            t(2, 30),
-            &TZ_WARSAW,
-        );
+        let err = insert_punch(&conn, PunchKind::Start, d(2026, 3, 29), t(2, 30), &warsaw());
         assert!(
             matches!(err, Err(StorageError::NonexistentLocalTime { .. })),
             "expected NonexistentLocalTime, got {err:?}"
@@ -1422,10 +1471,22 @@ mod tests {
     #[test]
     fn dst_zero_offset_timezone_is_unaffected() {
         let conn = test_db();
-        insert_punch(&conn, PunchKind::Start, d(2026, 3, 29), t(2, 30), &TZ_UTC)
-            .expect("no gap under UTC");
-        insert_punch(&conn, PunchKind::Start, d(2026, 10, 25), t(2, 30), &TZ_UTC)
-            .expect("no ambiguity under UTC");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 3, 29),
+            t(2, 30),
+            &TimeZone::UTC,
+        )
+        .expect("no gap under UTC");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 10, 25),
+            t(2, 30),
+            &TimeZone::UTC,
+        )
+        .expect("no ambiguity under UTC");
         let spring = punches_for_date(&conn, d(2026, 3, 29)).unwrap();
         let fall = punches_for_date(&conn, d(2026, 10, 25)).unwrap();
         assert_eq!(spring[0].at_utc, utc(2026, 3, 29, 2, 30, 0));
@@ -1457,7 +1518,13 @@ mod tests {
     fn db_error_on_punches_propagates_not_panics() {
         let conn = test_db();
         conn.execute("DROP TABLE punches", []).expect("drop table");
-        let insert_err = insert_punch(&conn, PunchKind::Start, d(2026, 1, 1), t(9, 0), &TZ_UTC);
+        let insert_err = insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 1),
+            t(9, 0),
+            &TimeZone::UTC,
+        );
         assert!(matches!(insert_err, Err(StorageError::Db(_))));
         let read_err = punches_for_date(&conn, d(2026, 1, 1));
         assert!(matches!(read_err, Err(StorageError::Db(_))));
@@ -1589,19 +1656,61 @@ mod tests {
     #[test]
     fn earliest_data_date_finds_minimum_across_punches_and_notes() {
         let conn = test_db();
-        insert_punch(&conn, PunchKind::Start, d(2026, 3, 10), t(9, 0), &TZ_UTC).expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 3, 10),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         insert_note(&conn, d(2026, 2, 1), "earliest", utc(2026, 2, 1, 9, 0, 0)).expect("insert");
-        insert_punch(&conn, PunchKind::Start, d(2026, 5, 1), t(9, 0), &TZ_UTC).expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 5, 1),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         assert_eq!(earliest_data_date(&conn).unwrap(), Some(d(2026, 2, 1)));
     }
 
     #[test]
     fn punches_in_range_matches_ordering_contract_across_dates() {
         let conn = test_db();
-        insert_punch(&conn, PunchKind::Start, d(2026, 1, 10), t(9, 0), &TZ_UTC).expect("insert");
-        insert_punch(&conn, PunchKind::End, d(2026, 1, 10), t(17, 0), &TZ_UTC).expect("insert");
-        insert_punch(&conn, PunchKind::Start, d(2026, 1, 11), t(9, 0), &TZ_UTC).expect("insert");
-        insert_punch(&conn, PunchKind::Start, d(2026, 1, 12), t(9, 0), &TZ_UTC).expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 10),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 1, 10),
+            t(17, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 11),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 12),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
 
         let range = punches_in_range(&conn, d(2026, 1, 10), d(2026, 1, 11)).unwrap();
         assert_eq!(range.len(), 3);
@@ -1615,7 +1724,14 @@ mod tests {
     #[test]
     fn punches_in_range_empty_span_returns_empty_vec() {
         let conn = test_db();
-        insert_punch(&conn, PunchKind::Start, d(2026, 1, 10), t(9, 0), &TZ_UTC).expect("insert");
+        insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 10),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         let range = punches_in_range(&conn, d(2026, 2, 1), d(2026, 2, 28)).unwrap();
         assert!(range.is_empty());
     }
@@ -1724,8 +1840,14 @@ mod tests {
     #[test]
     fn delete_punch_removes_row_and_returns_it() {
         let conn = test_db();
-        let id = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 0), &TZ_UTC)
-            .expect("insert");
+        let id = insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         let deleted = delete_punch(&conn, id).expect("delete");
         assert_eq!(deleted.id, id);
         assert_eq!(deleted.at_utc, utc(2026, 1, 15, 9, 0, 0));
@@ -1764,10 +1886,22 @@ mod tests {
     #[test]
     fn delete_punch_leaves_other_punches_on_same_date_untouched() {
         let conn = test_db();
-        let start_id = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 0), &TZ_UTC)
-            .expect("insert");
-        let end_id =
-            insert_punch(&conn, PunchKind::End, d(2026, 1, 15), t(17, 0), &TZ_UTC).expect("insert");
+        let start_id = insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        let end_id = insert_punch(
+            &conn,
+            PunchKind::End,
+            d(2026, 1, 15),
+            t(17, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         delete_punch(&conn, start_id).expect("delete");
         let remaining = punches_for_date(&conn, d(2026, 1, 15)).unwrap();
         assert_eq!(remaining.len(), 1);
@@ -1777,10 +1911,22 @@ mod tests {
     #[test]
     fn delete_punch_leaves_punches_on_other_dates_untouched() {
         let conn = test_db();
-        let id_15 = insert_punch(&conn, PunchKind::Start, d(2026, 1, 15), t(9, 0), &TZ_UTC)
-            .expect("insert");
-        let id_16 = insert_punch(&conn, PunchKind::Start, d(2026, 1, 16), t(9, 0), &TZ_UTC)
-            .expect("insert");
+        let id_15 = insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 15),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
+        let id_16 = insert_punch(
+            &conn,
+            PunchKind::Start,
+            d(2026, 1, 16),
+            t(9, 0),
+            &TimeZone::UTC,
+        )
+        .expect("insert");
         delete_punch(&conn, id_15).expect("delete");
         assert!(punches_for_date(&conn, d(2026, 1, 15)).unwrap().is_empty());
         let remaining = punches_for_date(&conn, d(2026, 1, 16)).unwrap();

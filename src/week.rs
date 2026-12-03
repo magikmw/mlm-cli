@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
 
 use crate::date::WeekId;
 
@@ -244,8 +244,8 @@ pub fn required_minutes(target_minutes: i64, weekday_number: i64) -> i64 {
 /// by the end of today's weekday, and `gap` is `required - fulfillment`
 /// (positive means still to do). `acct.fulfillment` carries the live minutes
 /// for the current week, so the gap is a point-in-time figure.
-pub fn required_and_gap(acct: &WeekAccounting, today: NaiveDate) -> (i64, i64) {
-    let weekday_number = i64::from(today.weekday().number_from_monday());
+pub fn required_and_gap(acct: &WeekAccounting, today: Date) -> (i64, i64) {
+    let weekday_number = i64::from(today.weekday().to_monday_one_offset());
     let required = required_minutes(acct.target, weekday_number);
     (required, required - acct.fulfillment)
 }
@@ -253,19 +253,20 @@ pub fn required_and_gap(acct: &WeekAccounting, today: NaiveDate) -> (i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Datelike, Duration, NaiveDate, Weekday};
+    use jiff::Span;
+    use jiff::civil::{self, Weekday};
 
     /// Test-only shorthand for a validated `WeekId`.
     fn wk(year: i32, week: u32) -> WeekId {
         WeekId::new(year, week, "test").expect("test fixture uses a real ISO week")
     }
 
-    /// Number of ISO weeks in `year`, read off chrono rather than assumed.
+    /// Number of ISO weeks in `year`, read off jiff rather than assumed.
     fn iso_weeks_in_year(year: i32) -> u32 {
-        NaiveDate::from_ymd_opt(year, 12, 28)
+        Date::new(year as i16, 12, 28)
             .expect("Dec 28 is always in the last ISO week of its year")
-            .iso_week()
-            .week()
+            .iso_week_date()
+            .week() as u32
     }
 
     // ---- §7.8 daily target derivation (SPEC §2.4 / §7.1, NOTES 17) ----
@@ -349,15 +350,15 @@ mod tests {
     #[test]
     fn from_date_and_start_round_trip() {
         let monday = wk(2026, 3).start();
-        assert_eq!(monday.weekday(), Weekday::Mon);
+        assert_eq!(monday.weekday(), Weekday::Monday);
         assert_eq!(WeekId::from_date(monday), wk(2026, 3));
-        assert_eq!(WeekId::from_date(monday + Duration::days(6)), wk(2026, 3));
+        assert_eq!(WeekId::from_date(monday + Span::new().days(6)), wk(2026, 3));
     }
 
     #[test]
     fn from_date_uses_iso_year_not_calendar_year() {
         // 2027-01-01 belongs to ISO week 2026-53.
-        let new_years_day = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let new_years_day = civil::date(2027, 1, 1);
         assert_eq!(WeekId::from_date(new_years_day), wk(2026, 53));
     }
 
@@ -728,7 +729,7 @@ mod tests {
 
     #[test]
     fn required_and_gap_midweek_uses_the_weekday_slice() {
-        let thursday = NaiveDate::from_ymd_opt(2026, 2, 12).unwrap();
+        let thursday = civil::date(2026, 2, 12);
         assert_eq!(
             required_and_gap(&acct_with(2400, 1755), thursday),
             (1920, 165)
@@ -737,7 +738,7 @@ mod tests {
 
     #[test]
     fn required_and_gap_friday_to_sunday_uses_the_whole_target() {
-        let sunday = NaiveDate::from_ymd_opt(2026, 2, 15).unwrap();
+        let sunday = civil::date(2026, 2, 15);
         assert_eq!(
             required_and_gap(&acct_with(2011, 2111), sunday),
             (2011, -100)
