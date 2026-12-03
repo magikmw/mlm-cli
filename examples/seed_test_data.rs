@@ -212,7 +212,7 @@ fn main() -> anyhow::Result<()> {
     let conn = db::connect_at(&path)?;
     let mut rng = Rng::new(seed);
 
-    let tz = TimeZone::system();
+    let tz = mlm::zone::resolve()?;
     let now_utc = Timestamp::now();
     let local_now = tz.to_datetime(now_utc);
     let today = local_now.date();

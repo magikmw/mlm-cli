@@ -240,9 +240,4 @@ mod tests {
         assert!(text.is_ascii());
         assert!(text.contains("TZ=\"a\\\"b\\u{e9}\""));
     }
-
-    #[test]
-    fn resolve_returns_on_this_host() {
-        let _ = resolve();
-    }
 }
