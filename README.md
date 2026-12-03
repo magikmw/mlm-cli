@@ -102,7 +102,7 @@ and packaged archive land under `target/<triple>/dist/mlm` and
 
 - [`clap`](https://docs.rs/clap) — argument parsing (derive API)
 - [`rusqlite`](https://docs.rs/rusqlite) (bundled SQLite) — storage
-- [`chrono`](https://docs.rs/chrono) — time-of-day parsing / duration math
+- [`jiff`](https://docs.rs/jiff) — dates, times and time zones
 - [`directories`](https://docs.rs/directories) — platform app-data path
   (Linux, Windows/MSVC, and macOS)
 - [`ratatui`](https://docs.rs/ratatui) + [`crossterm`](https://docs.rs/crossterm) —
@@ -117,6 +117,22 @@ and packaged archive land under `target/<triple>/dist/mlm` and
 
 Override with the `MLM_DB_PATH` environment variable (mainly useful for
 tests/scripts, or running against a scratch database).
+
+## Time zone
+
+mlm uses the first of these that is set:
+
+1. `MLM_TZ`, an IANA zone name such as `Europe/Warsaw`
+2. `TZ`, in any form the system accepts
+3. the operating system's zone
+
+Set `MLM_TZ` when mlm should use a different zone from other programs,
+or when the system zone can't be read. An empty `MLM_TZ` counts as
+unset, and an empty `TZ` means UTC.
+
+If the chosen value is not a known zone, or no zone can be found, mlm
+prints one `error:` line naming the problem and exits `1` without
+touching the database. `--help` and `--version` still work.
 
 ## Usage
 
