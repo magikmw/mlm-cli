@@ -1915,7 +1915,7 @@ warning: orphaned end on Mon 2026-10-05 at 14:16 (no matching start)
 ```
 
 `status` shows the stale start that the end failed to close. Entering a
-stop before its start warns once (§1.2a).
+stop before its start warns once.
 
 This check is best-effort too. If any read after the committed write
 fails, `stop` prints nothing at all and still exits `0`. A failed

@@ -11,9 +11,9 @@ each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
 - **Next entry**: 192
-- **Last release**: `v0.6.0`
-- **`main`**: `v0.6.0`
-- **Active changeset**: `target-clamp` (merged, release prep), target `v0.6.1`
+- **Last release**: `v0.6.1`
+- **`main`**: `v0.6.1`
+- **Active changeset**: none
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
