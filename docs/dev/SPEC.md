@@ -59,12 +59,7 @@ Shipped, working-as-designed behavior that's rough or confusing, not
 committed to a fix. Kept separate from §1.2: a non-goal isn't built
 yet, a possible issue works but has a rough edge.
 
-- A week target above `168h` stored before the cap existed (§3.7)
-  stays stored, and reads never clamp it. In that week, and in later
-  weeks through carry-in, `status` with a stint open today can panic on
-  the `est. EOD` line, and the week totals can overflow into wrong
-  figures. Setting that week's target again, at `168h` or less,
-  replaces it.
+None currently.
 
 ### 1.3 Terminology
 
@@ -447,7 +442,10 @@ one (`-5h`) and one too large to parse at all (`9999999999999999999h`)
 keep their own messages. The `WEEK_ID`-before-`target` reminder below
 comes before every check, so `mlm week 2026-41 target 200h` prints the
 reminder and exits `2`. A target stored above `168h` before the cap
-existed stays as it is (§1.2a).
+existed stays stored, but every read caps it at `168h`, so `status`,
+`week`, required and fulfillment figures, `est. EOD` and carry-in all
+treat it as `168h`. Nothing marks a capped value. Setting that week's
+target again replaces the row.
 
 On success it prints one line to stdout, with the week id it wrote to
 (the current week when omitted) and the stored target in the standard
