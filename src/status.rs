@@ -2912,8 +2912,14 @@ mod tests {
     fn eod_clause(target: i64, h: u32, m: u32) -> String {
         let conn = test_db();
         week_target::set_week_target(&conn, &wk(2026, 7), target).expect("set target");
-        punch(&conn, PunchKind::Start, today(), t(h, m));
-        let view = resolve(None, &now_at(today(), h, m, 0), &conn).expect("resolve");
+        eod_clause_in(&conn, h, m)
+    }
+
+    /// Opens a Thursday stint at `h:m` in `conn` and renders its est. EOD
+    /// clause with `now` equal to the start.
+    fn eod_clause_in(conn: &Connection, h: u32, m: u32) -> String {
+        punch(conn, PunchKind::Start, today(), t(h, m));
+        let view = resolve(None, &now_at(today(), h, m, 0), conn).expect("resolve");
         let out = render(&view);
         let at = out
             .find("est. EOD")
@@ -2936,13 +2942,29 @@ mod tests {
         assert_eq!(eod_clause(2400, 16, 0), "est. EOD 00:00 (Sat)");
     }
 
+    /// Like `eod_clause` under the 10080 cap, with `owed` minutes carried in
+    /// from the previous week (default 2400 target, one stint worked).
+    fn eod_clause_owing(owed: i64, h: u32, m: u32) -> String {
+        let conn = test_db();
+        week_target::set_week_target(&conn, &wk(2026, 7), 10080).expect("set target");
+        let worked = u32::try_from(2400 - owed).expect("owed is below the 2400 target");
+        let prev = d(2026, 2, 2);
+        punch(&conn, PunchKind::Start, prev, t(9, 0));
+        punch(&conn, PunchKind::End, prev, t(9 + worked / 60, worked % 60));
+        eod_clause_in(&conn, h, m)
+    }
+
     // 3.4 -- the 6->7 day boundary: weekday alone, then weekday plus date.
     #[test]
     fn eod_day_suffix_six_days_is_weekday_and_seven_days_adds_date() {
-        // Thu required 10076: 00:03 + 10076 min = Wed 2026-02-18 23:59.
-        assert_eq!(eod_clause(12595, 0, 3), "est. EOD 23:59 (Wed)");
-        // Thu required 10080: 00:00 + 10080 min = Thu 2026-02-19 00:00.
-        assert_eq!(eod_clause(12600, 0, 0), "est. EOD 00:00 (Thu 2026-02-19)");
+        // Thu required 8064 (cap 10080) plus 2012 owed = gap 10076:
+        // 00:03 + 10076 min = Wed 2026-02-18 23:59.
+        assert_eq!(eod_clause_owing(2012, 0, 3), "est. EOD 23:59 (Wed)");
+        // Gap 10080: 00:00 + 10080 min = Thu 2026-02-19 00:00.
+        assert_eq!(
+            eod_clause_owing(2016, 0, 0),
+            "est. EOD 00:00 (Thu 2026-02-19)"
+        );
     }
 
     // T8 -- an open start dated yesterday earns no live credit.

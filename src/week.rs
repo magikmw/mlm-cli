@@ -3,7 +3,9 @@
 //! Pure integer arithmetic over injected data. No clock, no SQL, no CLI,
 //! no rendering. Every minute value is a signed `i64` — carry, owed and
 //! fulfillment are all legitimately negative (SPEC §5) and nothing here
-//! is ever clamped.
+//! is clamped, except that `clamp_target` caps a stored target at
+//! `MAX_TARGET_MINUTES`. The storage read applies it before any figure
+//! is built.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,6 +15,16 @@ use crate::date::WeekId;
 
 /// SPEC §2.3 / §6.2: 40h, used when a week has no `week_targets` row.
 pub const DEFAULT_WEEK_TARGET_MINUTES: i64 = 2400;
+
+/// The largest target `week target` accepts: the hours in a week (168h).
+pub const MAX_TARGET_MINUTES: i64 = 168 * 60;
+
+/// A stored target as the rest of the program sees it, capped at
+/// `MAX_TARGET_MINUTES`. Rows written before the `week target` cap
+/// existed, or edited by hand, can hold more.
+pub fn clamp_target(stored_minutes: i64) -> i64 {
+    stored_minutes.min(MAX_TARGET_MINUTES)
+}
 
 /// A source of per-week worked-minute totals.
 ///
@@ -49,7 +61,8 @@ pub trait WeekTargets {
 
 /// One week's fully-computed accounting.
 ///
-/// All minute fields are signed and nothing is clamped anywhere (SPEC §5's
+/// All minute fields are signed. The accounting never clamps; the
+/// overrides a source hands over are already capped by the read (SPEC §5's
 /// closing note). Deliberately carries **no** "is this the current week"
 /// boolean: that comparison is `render.rs`'s sole job, a pure function of
 /// `week` and an injected "now" — which is why this module never needs to
@@ -255,6 +268,16 @@ mod tests {
     use super::*;
     use jiff::Span;
     use jiff::civil::{self, Weekday};
+
+    #[test]
+    fn clamp_target_caps_at_168h_and_leaves_the_rest() {
+        assert_eq!(MAX_TARGET_MINUTES, 10080);
+        assert_eq!(clamp_target(0), 0);
+        assert_eq!(clamp_target(10079), 10079);
+        assert_eq!(clamp_target(10080), 10080);
+        assert_eq!(clamp_target(10081), 10080);
+        assert_eq!(clamp_target(i64::MAX), 10080);
+    }
 
     /// Test-only shorthand for a validated `WeekId`.
     fn wk(year: i32, week: u32) -> WeekId {

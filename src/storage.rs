@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use crate::time::floor_to_minute;
 
 use crate::date::WeekId;
+use crate::week::clamp_target;
 
 /// Canonical UTC-instant text format (§2.3/§4.3): always
 /// `2026-09-12T13:05:00Z` — fixed-width, zero-padded, `Z`-suffixed.
@@ -522,6 +523,7 @@ pub fn earliest_data_date(conn: &Connection) -> Result<Option<Date>, StorageErro
 /// Target overrides for weeks in `[from, to]` inclusive, ascending. Keys
 /// are `YYYY-WW`, so text order is chronological. A stored key that is
 /// not a valid week id is a `CorruptRow`; a legal `0` override is kept.
+/// A value above 168h reads as 168h; the row is not changed.
 pub fn week_targets_in_range(
     conn: &Connection,
     from: WeekId,
@@ -541,7 +543,7 @@ pub fn week_targets_in_range(
             column: "week_id",
             value: key,
         })?;
-        out.push((week, minutes));
+        out.push((week, clamp_target(minutes)));
     }
     Ok(out)
 }
@@ -1574,6 +1576,42 @@ mod tests {
         put_target(&conn, "2026-07", 0);
         let rows = week_targets_in_range(&conn, wk(2026, 7), wk(2026, 7)).expect("read");
         assert_eq!(rows, vec![(wk(2026, 7), 0)]);
+    }
+
+    #[test]
+    fn week_targets_in_range_caps_over_cap_values() {
+        let conn = test_db();
+        put_target(&conn, "2026-01", i64::MAX);
+        put_target(&conn, "2026-02", 10081);
+        put_target(&conn, "2026-03", 10080);
+        put_target(&conn, "2026-04", 10079);
+        put_target(&conn, "2026-05", 0);
+        let rows = week_targets_in_range(&conn, wk(2026, 1), wk(2026, 5)).expect("read");
+        assert_eq!(
+            rows,
+            vec![
+                (wk(2026, 1), 10080),
+                (wk(2026, 2), 10080),
+                (wk(2026, 3), 10080),
+                (wk(2026, 4), 10079),
+                (wk(2026, 5), 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn week_targets_in_range_leaves_the_stored_row_alone() {
+        let conn = test_db();
+        put_target(&conn, "2026-01", i64::MAX);
+        week_targets_in_range(&conn, wk(2026, 1), wk(2026, 1)).expect("read");
+        let stored: i64 = conn
+            .query_row(
+                "SELECT target_minutes FROM week_targets WHERE week_id = '2026-01'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("row");
+        assert_eq!(stored, i64::MAX);
     }
 
     #[test]
