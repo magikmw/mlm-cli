@@ -59,9 +59,6 @@ Shipped, working-as-designed behavior that's rough or confusing, not
 committed to a fix. Kept separate from §1.2: a non-goal isn't built
 yet, a possible issue works but has a rough edge.
 
-- Entering a stop before its start warns once. `mlm stop 17:00` then
-  `mlm start 09:00` is legal on any date (§3.2), but the first command
-  prints an orphan warning (§7.4). The second command clears it.
 - A week target above `168h` stored before the cap existed (§3.7)
   stays stored, and reads never clamp it. In that week, and in later
   weeks through carry-in, `status` with a stint open today can panic on

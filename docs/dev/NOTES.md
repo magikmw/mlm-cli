@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 188
-- **Last release**: `v0.5.1`
-- **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (reviewed, release prep), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Next entry**: 189
+- **Last release**: `v0.6.0`
+- **`main`**: `v0.6.0`
+- **Active changeset**: `target-clamp` (spec, phase 2), target `v0.6.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2657,6 +2657,24 @@ ship-with-followups.
 SPEC.md §2.1, §3.6, §3.8, §6.1 and §6.3, README.md and AGENTS.md are
 updated for `jiff` and `MLM_TZ`. Phase 14 was skipped, because the user
 asked to go to release after a clear review.
+
+### 188. v0.6.0 released; target-clamp changeset
+
+`v0.6.0` released 2026-12-03 (`10b8c33`) with the jiff migration. The
+first release run failed at `host`, where GitHub reported an artifact
+as missing that was there; re-running the failed jobs published it.
+The changelog omits the year-9998 cap at the user's request.
+
+User decisions for the next changeset:
+
+- Stored week targets above `168h` are capped on read (option A). No
+  migration, since a read-side cap also covers hand-edited rows.
+- The stop-before-start orphan warning is intended behavior. It leaves
+  SPEC.md §1.2a and README's possible issues.
+
+Phase 14 is skipped. The only visible change needs an over-cap row
+that the CLI cannot write, so a user-surface check cannot reach it.
+One task, so phases 5-7 collapse and phase 10 is skipped.
 
 ## Open questions (still need answers)
 

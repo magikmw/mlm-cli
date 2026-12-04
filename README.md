@@ -51,10 +51,6 @@ Not implemented yet:
 Shipped behavior that's rough or confusing in a way worth fixing
 later.
 
-- Entering a stop before its start warns once. `mlm stop 17:00` then
-  `mlm start 09:00` is fine on any date, but the first command prints
-  an orphaned-end warning (see `mlm stop` below). The second command
-  clears it.
 - A week target above 168h, set before `week target` had a limit, stays
   stored. With a stint open, `status` can crash on it, and week totals
   can come out wrong, in that week and later ones through carry-in.
