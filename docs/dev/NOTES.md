@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 191
+- **Next entry**: 192
 - **Last release**: `v0.6.0`
 - **`main`**: `v0.6.0`
-- **Active changeset**: `target-clamp` (implementation, phase 11), target `v0.6.1`
+- **Active changeset**: `target-clamp` (merged, release prep), target `v0.6.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2707,6 +2707,19 @@ Review: `plans/reports/target-clamp-plan-review.md`, F1-F12.
   over-cap weeks and for release builds that printed wrapped figures.
 - F1: docs stay the coordinator's, done at follow-up.
 - F11 dropped: re-setting a week has always replaced the old value.
+
+### 191. target-clamp merged
+
+Task 1 merged (`9efedd4`). `MAX_TARGET_MINUTES` and `clamp_target` live
+in `src/week.rs`, applied in `week_targets_in_range` and
+`get_week_target`. The `est. EOD` day-suffix boundary test relied on
+over-cap targets; the coordinator widened scope to that one test, and
+it now reaches the same boundary through carried-in deficit with the
+original expected strings. Deviations are in
+`plans/reports/target-clamp-task-1-report.md`. Merge gate: fmt,
+clippy, 1091 tests; a release build with an `i64::MAX` target and an
+open stint prints `168h 00m` and exits 0. Phase 13 skipped as a small
+fix, phase 14 skipped per entry 188.
 
 ## Open questions (still need answers)
 
