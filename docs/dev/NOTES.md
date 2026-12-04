@@ -13,7 +13,7 @@ read only the one you need.
 - **Next entry**: 191
 - **Last release**: `v0.6.0`
 - **`main`**: `v0.6.0`
-- **Active changeset**: `target-clamp` (plan, phase 5), target `v0.6.1`
+- **Active changeset**: `target-clamp` (implementation, phase 11), target `v0.6.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
