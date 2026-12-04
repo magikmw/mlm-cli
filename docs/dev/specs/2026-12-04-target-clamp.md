@@ -2,7 +2,9 @@
 
 **Baseline**: written against `v0.6.0` (`10b8c33`).
 **Branch**: `target-clamp`.
-**Status**: draft.
+**Status**: locked 2026-12-04 after one review round
+(`docs/dev/plans/reports/target-clamp-spec-review.md`, folded in
+NOTES.md entry 189).
 **Input**: SPEC.md §1.2a, NOTES.md entry 188.
 
 ## 1. Summary
@@ -13,19 +15,28 @@ as stored. With a stint open, `status` can panic on its `est. EOD`
 line, and week totals can overflow into wrong figures, in that week
 and in later weeks through carry-in.
 
-After this changeset every read of a stored week target caps it at
-`168h` (10080 minutes). The stored row is not changed.
+After this changeset every production read of a stored week target
+caps it at `168h` (10080 minutes). The stored row is not changed.
 
 ## 1.1 Non-goals
 
 - No migration and no write to existing rows.
 - No schema change and no new `CHECK` constraint.
 - No change to `week target`'s input cap or its messages.
-- No warning or notice when a read caps a value.
+- No warning or notice when a read caps a value, and no way to print
+  the stored value.
+- No bound on accumulated carry. A history whose default targets alone
+  overflow `est. EOD` is out of scope.
 
 ## 1.2 Known issues
 
-None.
+- An over-cap row that never overflowed, e.g. `200h`, used to show and
+  count as `200h`. It now shows and counts as `168h`, so that week's
+  required and fulfillment figures and every later week's carry-in
+  change by the difference.
+- A capped target looks like a real `168h` target. The CLI gives no
+  sign that the stored value is larger, including for a hand-edited
+  row.
 
 ## 2. Prerequisites
 
@@ -42,27 +53,41 @@ None.
 - The stored value stays as written. Setting that week's target again
   with `week target` replaces it, as today.
 - With a capped target, no command panics and no week figure
-  overflows.
+  overflows because of the target. `status` with a stint open exits 0,
+  where `v0.6.0` panicked (exit 101) in a debug build or printed
+  wrapped figures in a release build.
+- A capped target gives output byte-identical to a stored `168h`
+  target.
+- The cap applies at the storage read, before any figure is built.
+  Every function that SELECTs `week_targets.target_minutes` in
+  production code applies it.
 - Output for every database without an over-cap row is unchanged.
 
 ## 4. Testing
 
-- Unit test at the read: a stored value above 10080 comes back as
-  10080. Values of 10080, 10079 and 0 come back unchanged.
+- Unit test at the read: stored values of 10081 and `i64::MAX` come
+  back as 10080. Values of 10080, 10079 and 0 come back unchanged. The
+  stored row is unchanged after the read.
 - CLI test: a database seeded directly with an over-cap target (e.g.
   `i64::MAX` minutes) on the current week, with a stint open today.
+  The row is seeded with raw SQL, since `week target` refuses it.
   `status` exits 0, shows the target as `168h 00m`, and prints an
-  `est. EOD` line. `week` for that week and the following week exit 0
-  with the same figures a stored `168h` target gives.
+  `est. EOD` line. `status`, `week` for that week, and `week` for the
+  following week each give stdout identical to the same database with
+  `168h` stored.
+- CLI test: `week target` on an over-cap week replaces the row, and the
+  new value reads back as set.
 - The coverage ratchet and complexity gate hold.
 
 ## 5. Docs
 
-- SPEC.md §1.2a drops the over-cap target item.
-- SPEC.md §3.7 states that a stored target above `168h` reads as
-  `168h`.
-- README.md "Possible issues" drops the matching item.
-- The `v0.6.1` changelog carries one bug-fix line.
+- SPEC.md §1.2a drops the over-cap target item and says none are
+  open. SPEC.md §3.7's "(§1.2a)" pointer becomes the read-side cap.
+- README.md "Possible issues" drops the matching item and says none
+  are open. README's `week target` section states that an older stored
+  target above 168h reads as 168h.
+- The implementation commit takes `fix:`, so git-cliff lists it. The
+  coordinator curates the `v0.6.1` entry at release.
 
 ## Interaction with the project spec
 

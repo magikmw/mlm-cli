@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 189
+- **Next entry**: 190
 - **Last release**: `v0.6.0`
 - **`main`**: `v0.6.0`
-- **Active changeset**: `target-clamp` (spec, phase 2), target `v0.6.1`
+- **Active changeset**: `target-clamp` (plan, phase 5), target `v0.6.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2675,6 +2675,23 @@ User decisions for the next changeset:
 Phase 14 is skipped. The only visible change needs an over-cap row
 that the CLI cannot write, so a user-surface check cannot reach it.
 One task, so phases 5-7 collapse and phase 10 is skipped.
+
+### 189. target-clamp spec review folded, spec locked
+
+Review: `plans/reports/target-clamp-spec-review.md`, F1-F12.
+
+- F1, F2, F12: declared in spec §1.2. A never-overflowing over-cap row
+  (e.g. `200h`) now counts as `168h`, and a capped value looks real.
+  Both follow from the user's option A.
+- F3, F7: §3 states the exit change and byte-identical output.
+- F4, F5: the cap applies at the storage read, in every production
+  SELECT of the target. Where the constant lives is a plan matter.
+- F6: the claim narrowed to overflow caused by the target. Carry
+  bounds are a non-goal.
+- F8, F11: doc list extended to SPEC §3.7's pointer, empty possible
+  issue lists, and README's `week target` section.
+- F9: edge values, raw-SQL seeding and the re-set case added to tests.
+- F10: the commit takes `fix:` and the coordinator curates the entry.
 
 ## Open questions (still need answers)
 
