@@ -68,13 +68,15 @@ None.
 - Unit test at the read: stored values of 10081 and `i64::MAX` come
   back as 10080. Values of 10080, 10079 and 0 come back unchanged. The
   stored row is unchanged after the read.
-- CLI test: a database seeded directly with an over-cap target (e.g.
-  `i64::MAX` minutes) on the current week, with a stint open today.
-  The row is seeded with raw SQL, since `week target` refuses it.
-  `status` exits 0, shows the target as `168h 00m`, and prints an
-  `est. EOD` line. `status`, `week` for that week, and `week` for the
-  following week each give stdout identical to the same database with
-  `168h` stored.
+- Equality test at fixed `now`, through the library entry points
+  `status` and `week` render with: a database with an over-cap target
+  (`i64::MAX`, and a non-overflowing `200h`) gives output identical to
+  the same database with `168h` stored, for that week's `status` and
+  `week` and for the following week's `week`.
+- CLI test: a database seeded with raw SQL (since `week target` refuses
+  it) holding an `i64::MAX` target on the current week, with a stint
+  open today. `status` exits 0, its target line reads `168h 00m`, and
+  it prints an `est. EOD` line.
 - CLI test: `week target` on an over-cap week replaces the row, and the
   new value reads back as set.
 - The coverage ratchet and complexity gate hold.

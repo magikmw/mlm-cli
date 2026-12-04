@@ -10,7 +10,7 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 190
+- **Next entry**: 191
 - **Last release**: `v0.6.0`
 - **`main`**: `v0.6.0`
 - **Active changeset**: `target-clamp` (plan, phase 5), target `v0.6.1`
@@ -2692,6 +2692,21 @@ Review: `plans/reports/target-clamp-spec-review.md`, F1-F12.
   issue lists, and README's `week target` section.
 - F9: edge values, raw-SQL seeding and the re-set case added to tests.
 - F10: the commit takes `fix:` and the coordinator curates the entry.
+
+### 190. target-clamp plan review folded
+
+Review: `plans/reports/target-clamp-plan-review.md`, F1-F12.
+
+- F2, F3, F10: output equality moves to a fixed-`now` library test,
+  with both an `i64::MAX` and a `200h` row. The CLI test keeps exit 0,
+  the target line and `est. EOD`, with no retry loop. Spec §4 amended;
+  no behavior change.
+- F4-F8: plan corrections (imports, `week.rs` doc lines, exact line
+  assertions, failing-first claims, call-site count).
+- F9, F12: the commit body names the figure change for never-overflowing
+  over-cap weeks and for release builds that printed wrapped figures.
+- F1: docs stay the coordinator's, done at follow-up.
+- F11 dropped: re-setting a week has always replaced the old value.
 
 ## Open questions (still need answers)
 
