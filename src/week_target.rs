@@ -9,9 +9,7 @@ use crate::cli::WeekTargetArgs;
 use crate::date::{WeekId, parse_week_id};
 use crate::emit;
 use crate::time::{format_minutes, parse_duration};
-
-/// The largest target `week target` accepts: the hours in a week (168h).
-pub const MAX_TARGET_MINUTES: i64 = 168 * 60;
+use crate::week::{MAX_TARGET_MINUTES, clamp_target};
 
 /// `week target` with a DURATION above `MAX_TARGET_MINUTES` (SPEC §3.7).
 /// Holds the parsed minutes.
@@ -52,7 +50,8 @@ pub fn set_week_target(
 }
 
 /// The stored override for a week, or `None` when the week has no row
-/// (caller applies the 40h default — §2.3/§6.2).
+/// (caller applies the 40h default — §2.3/§6.2). A stored value above the
+/// cap reads as the cap.
 pub fn get_week_target(conn: &Connection, week_id: &WeekId) -> anyhow::Result<Option<i64>> {
     conn.query_row(
         "SELECT target_minutes FROM week_targets WHERE week_id = ?1",
@@ -60,6 +59,7 @@ pub fn get_week_target(conn: &Connection, week_id: &WeekId) -> anyhow::Result<Op
         |row| row.get(0),
     )
     .optional()
+    .map(|v| v.map(clamp_target))
     .map_err(anyhow::Error::from)
 }
 
@@ -146,6 +146,39 @@ mod tests {
         let conn = new_conn();
         set_week_target(&conn, &wk(2026, 7), 2010).unwrap();
         assert_eq!(get_week_target(&conn, &wk(2026, 7)).unwrap(), Some(2010));
+    }
+
+    #[test]
+    fn get_week_target_caps_a_stored_over_cap_value() {
+        let conn = new_conn();
+        let cases = [
+            (1, i64::MAX, 10080),
+            (2, 10081, 10080),
+            (3, 10080, 10080),
+            (4, 10079, 10079),
+            (5, 0, 0),
+        ];
+        for (w, stored, want) in cases {
+            conn.execute(
+                "INSERT INTO week_targets (week_id, target_minutes) VALUES (?1, ?2)",
+                rusqlite::params![wk(2026, w).to_key(), stored],
+            )
+            .expect("raw insert");
+            assert_eq!(
+                get_week_target(&conn, &wk(2026, w)).unwrap(),
+                Some(want),
+                "stored {stored}"
+            );
+        }
+        assert_eq!(get_week_target(&conn, &wk(2026, 6)).unwrap(), None);
+        let raw: i64 = conn
+            .query_row(
+                "SELECT target_minutes FROM week_targets WHERE week_id = '2026-01'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("row");
+        assert_eq!(raw, i64::MAX);
     }
 
     // U2
