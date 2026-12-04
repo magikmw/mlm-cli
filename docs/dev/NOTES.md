@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 188
-- **Last release**: `v0.5.1`
-- **`main`**: `v0.5.1`
-- **Active changeset**: `jiff-migration` (reviewed, release prep), target `v0.6.0`. Everything through the advisory bumps shipped in `v0.5.1`
+- **Next entry**: 192
+- **Last release**: `v0.6.0`
+- **`main`**: `v0.6.0`
+- **Active changeset**: `target-clamp` (merged, release prep), target `v0.6.1`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2657,6 +2657,69 @@ ship-with-followups.
 SPEC.md §2.1, §3.6, §3.8, §6.1 and §6.3, README.md and AGENTS.md are
 updated for `jiff` and `MLM_TZ`. Phase 14 was skipped, because the user
 asked to go to release after a clear review.
+
+### 188. v0.6.0 released; target-clamp changeset
+
+`v0.6.0` released 2026-12-03 (`10b8c33`) with the jiff migration. The
+first release run failed at `host`, where GitHub reported an artifact
+as missing that was there; re-running the failed jobs published it.
+The changelog omits the year-9998 cap at the user's request.
+
+User decisions for the next changeset:
+
+- Stored week targets above `168h` are capped on read (option A). No
+  migration, since a read-side cap also covers hand-edited rows.
+- The stop-before-start orphan warning is intended behavior. It leaves
+  SPEC.md §1.2a and README's possible issues.
+
+Phase 14 is skipped. The only visible change needs an over-cap row
+that the CLI cannot write, so a user-surface check cannot reach it.
+One task, so phases 5-7 collapse and phase 10 is skipped.
+
+### 189. target-clamp spec review folded, spec locked
+
+Review: `plans/reports/target-clamp-spec-review.md`, F1-F12.
+
+- F1, F2, F12: declared in spec §1.2. A never-overflowing over-cap row
+  (e.g. `200h`) now counts as `168h`, and a capped value looks real.
+  Both follow from the user's option A.
+- F3, F7: §3 states the exit change and byte-identical output.
+- F4, F5: the cap applies at the storage read, in every production
+  SELECT of the target. Where the constant lives is a plan matter.
+- F6: the claim narrowed to overflow caused by the target. Carry
+  bounds are a non-goal.
+- F8, F11: doc list extended to SPEC §3.7's pointer, empty possible
+  issue lists, and README's `week target` section.
+- F9: edge values, raw-SQL seeding and the re-set case added to tests.
+- F10: the commit takes `fix:` and the coordinator curates the entry.
+
+### 190. target-clamp plan review folded
+
+Review: `plans/reports/target-clamp-plan-review.md`, F1-F12.
+
+- F2, F3, F10: output equality moves to a fixed-`now` library test,
+  with both an `i64::MAX` and a `200h` row. The CLI test keeps exit 0,
+  the target line and `est. EOD`, with no retry loop. Spec §4 amended;
+  no behavior change.
+- F4-F8: plan corrections (imports, `week.rs` doc lines, exact line
+  assertions, failing-first claims, call-site count).
+- F9, F12: the commit body names the figure change for never-overflowing
+  over-cap weeks and for release builds that printed wrapped figures.
+- F1: docs stay the coordinator's, done at follow-up.
+- F11 dropped: re-setting a week has always replaced the old value.
+
+### 191. target-clamp merged
+
+Task 1 merged (`9efedd4`). `MAX_TARGET_MINUTES` and `clamp_target` live
+in `src/week.rs`, applied in `week_targets_in_range` and
+`get_week_target`. The `est. EOD` day-suffix boundary test relied on
+over-cap targets; the coordinator widened scope to that one test, and
+it now reaches the same boundary through carried-in deficit with the
+original expected strings. Deviations are in
+`plans/reports/target-clamp-task-1-report.md`. Merge gate: fmt,
+clippy, 1091 tests; a release build with an `i64::MAX` target and an
+open stint prints `168h 00m` and exits 0. Phase 13 skipped as a small
+fix, phase 14 skipped per entry 188.
 
 ## Open questions (still need answers)
 
