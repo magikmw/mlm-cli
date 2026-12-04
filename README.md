@@ -51,10 +51,7 @@ Not implemented yet:
 Shipped behavior that's rough or confusing in a way worth fixing
 later.
 
-- A week target above 168h, set before `week target` had a limit, stays
-  stored. With a stint open, `status` can crash on it, and week totals
-  can come out wrong, in that week and later ones through carry-in.
-  Setting that week's target again, at 168h or less, fixes it.
+None currently.
 
 ## Install
 
@@ -632,6 +629,9 @@ with exit code 1 and leaves the week's target as it was:
 $ mlm week target 200h
 error: target cannot exceed 168h 00m (got 200h 00m)
 ```
+
+A target above 168h saved by an older mlm, before this limit existed,
+counts as 168h everywhere.
 
 `WEEK_ID` goes after `target`. Typing it before `target` fails with a
 reminder and exit code 2, even when the duration is over the limit:
