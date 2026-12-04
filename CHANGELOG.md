@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.6.1] - 2026-12-04
+
+### 🐛 Bug Fixes
+
+- A week target above 168h, saved by mlm before `week target` had a limit, now counts as 168h everywhere. With a stint open, `status` could crash on such a target, and week totals could come out wrong in that week and later ones. A stored target that never caused a crash, such as 200h, also counts as 168h now, so that week's figures and later carry-in change by the difference
+
 ## [0.6.0] - 2026-12-03
 
 ### 🚀 Features
