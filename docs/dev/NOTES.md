@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 194
+- **Next entry**: 195
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: `days-off` (spec review), target `v0.7.0`
+- **Active changeset**: `days-off` (spec locked, planning), target `v0.7.0`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2742,6 +2742,19 @@ target over the remaining workdays and never changes the target
 (option A); `mlm off [DATE]` and `mlm delete off [DATE]`; their `DATE`
 takes `+N` too. Changeset renamed `days-off`, spec
 `specs/2026-12-15-days-off.md`.
+
+### 194. days-off spec locked
+
+Spec review (`plans/reports/days-off-spec-review.md`, 9 findings and
+13 undeclared gaps) folded. User triage: a shortfall still showing on
+a day off, work on a day off counting, five days off asking the full
+target, future days off visible only in `mlm week`, and a closed
+week's marker changing no figure are all by design; the target is
+what carries over, days off only shape the current week's daily
+figure. The schema-2 downgrade break goes in the `v0.7.0` changelog.
+`off` and `delete off` take `DATE` positional or as `--date`/`-d`,
+both is a usage error. Phase 14 runs at tier `returning`: the change
+alters `required`, which an existing user relies on daily.
 
 ## Open questions (still need answers)
 
