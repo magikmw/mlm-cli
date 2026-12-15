@@ -14,8 +14,8 @@ spec.
 ## Current state
 
 All commands (`start`, `stop`, `note`, `delete`, `status`, `week`,
-`week target`, `export notes`, `off`, `delete off`) are implemented, tested, and match
-`docs/dev/SPEC.md`.
+`week target`, `export notes`, `off`, `delete off`) are implemented,
+tested, and match `docs/dev/SPEC.md`.
 Remaining stretch ideas (not implemented):
 
 - dashboard layout/widgets (ratatui: `Chart`/`Sparkline`/`BarChart`)

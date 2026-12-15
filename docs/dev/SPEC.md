@@ -1171,11 +1171,11 @@ carry-in is exactly zero.
   `  (HH:MM continues previous day's stint)` when this date's
   chronologically-first punch was consumed by a §4.3.1 splice onto the
   previous date — e.g. `Fri 2026-02-13  (00:45 continues previous
-  day's stint)`. No bracket marker, no extra line. A day off (§3.10)
+  day's stint)`. No bracket marker, no extra line. The splice suffix
+  is `status`-only: `week`'s row for the same date shows no equivalent
+  marker (§7.2) — an accepted asymmetry, not a bug. A day off (§3.10)
   appends `  (day off)` after any other suffix, e.g.
-  `Mon 2026-12-14  (day off)`. `status`-only:
-  `week`'s row for the same date shows no equivalent marker (§7.2) —
-  an accepted asymmetry, not a bug.
+  `Mon 2026-12-14  (day off)`, and `week` marks its row too.
 - **Day total** and **week** lines lead the output, ahead of the
   stint list — the "how much is left" figures are the point of a
   status check, not something to hunt for at the bottom.
