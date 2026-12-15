@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 195
+- **Next entry**: 196
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: `days-off` (spec locked, planning), target `v0.7.0`
+- **Active changeset**: `days-off` (task plans), target `v0.7.0`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2755,6 +2755,19 @@ figure. The schema-2 downgrade break goes in the `v0.7.0` changelog.
 `off` and `delete off` take `DATE` positional or as `--date`/`-d`,
 both is a usage error. Phase 14 runs at tier `returning`: the change
 alters `required`, which an existing user relies on daily.
+
+### 195. days-off plan review folded
+
+Plan review (`plans/reports/days-off-plan-review.md`, 10 findings, 11
+undeclared gaps) folded into `plans/days-off-plan.md`. F1: T4 owns
+`carry_scan.rs`, whose tests build `History` literally. F2/F3: no task
+opens its worktree before its dependencies merge, so T3/T4 code against
+merged code; days off reach `required` as an argument, not an
+accounting field. F9: the end-to-end `off` then `status`/`week` check
+is the coordinator's at the merge gate. The 11 undeclared gaps are
+held for the user's known-issues pass before merge to `main`. User
+standing instruction: run the ladder to the end, final review on Opus
+(approved), stop before merging to `main`.
 
 ## Open questions (still need answers)
 

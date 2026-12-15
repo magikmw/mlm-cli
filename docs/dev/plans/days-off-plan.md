@@ -56,6 +56,8 @@ These are the only seams between parallel tasks.
 
 T4 does not depend on T3 or T2 at all. T3 depends on T1 and T2 only through C2 and C3.
 
+C2 and C3 stay at this altitude here. Exact names and signatures are pinned in T1's and T2's task plans, which T3's and T4's task plans read. No task opens its worktree before the tasks it depends on are merged (§5), so T3 and T4 code against merged code, not against a plan.
+
 ## 5. Ordering, parallelization and critical path
 
 ```
@@ -67,8 +69,9 @@ T1 ──> T4 required engine + loader + display
 - T1 and T2 start in parallel. They share no file.
 - T3 starts when T1 and T2 merge. T4 starts when T1 merges and runs parallel to T2 and T3.
 - Critical path: T1 then T4 (T4 is the largest task). T3 hangs off T1 and T2 and is shorter.
-- If the coordinator wants T4 to start before T1 merges, C1 and C2 are enough to code against. The merge order stays T1 first.
+- Batches: T1 and T2 first; T3 and T4 together once both merge. T4 does not start before T1 merges.
 - Merge order: T1, T2, then T3 and T4 in either order. They share no file.
+- No task owns an end-to-end `off` then `status`/`mlm week` test, since it needs T3 and T4 together. The coordinator runs that check by hand at the merge gate after both merge; phases 13 and 14 exercise it again.
 
 ## 6. Tasks
 
@@ -87,7 +90,7 @@ Acceptance:
 - Insert: first insert stores the row, a second insert of the same date succeeds and leaves one row.
 - Delete: returns true for an existing date, false for an absent one, and removes only that date.
 - Ranged read: returns only dates inside the inclusive range, ascending, and an empty list when none. It includes both endpoints.
-- Failure path: dropping the table makes the ranged read return the database error variant (as the existing dropped-`week_targets` storage test does). A malformed stored `date` value is an error too, if sibling reads treat a bad date that way.
+- Failure path: dropping the table makes the ranged read return the database error variant (as the existing dropped-`week_targets` storage test does). A malformed stored `date` value is an error, as sibling reads already treat a corrupt key (`storage.rs` around 542).
 - Marking a date off does not change the earliest-data-date read.
 
 Out of scope: any command, any change to `required`, history loading, CLI tests.
@@ -130,6 +133,8 @@ Acceptance:
 - `--help` for `off` and `delete off` states the weekday-only rule, `+N`, `--date`, and that today is the default. The `left to / over` glossary entry drops "one fifth per weekday so far" and says `by end of <weekday>` can name the full target. The task plan names the exact help passages and any `cli.rs` unit tests that assert on them. The existing `src/cli.rs` tests for arg parsing get matching new cases for both commands.
 - No alias is added for either command unless the task plan finds a sibling precedent that requires it. The spec names none.
 - `tests/delete_cli.rs` and other existing files are untouched. New tests go in the new file only.
+- `--help` for `delete` (its about line and the delete-args doc comments) names `off` alongside `note` and `punch` and states that `delete off` takes a date, not an `ID`.
+- Both commands write stdout through the shared `emit` path, so a broken stdout pipe exits 141 as other commands do.
 
 Out of scope: `required`, `status`/`week` display, the shape of `week` output, the days-off date parser itself (T2), storage (T1), docs.
 
@@ -143,6 +148,7 @@ Owns exclusively:
 - `src/render.rs`
 - `src/status.rs`
 - `src/week_view.rs`
+- `src/carry_scan.rs` (its inline tests build the loader's history by struct literal)
 - `tests/days_off_status_cli.rs` (new; `status` and `mlm week` display, `required`, `est. EOD`, mid-week `week target`)
 - `tests/days_off_read_errors.rs` (new; failing days-off read for `status` and for `mlm week`, modelled on `tests/week_read_errors.rs`)
 
@@ -156,7 +162,7 @@ Acceptance:
 - `est. EOD` on a day off with an open stint follows the same formula and prints `done for today` when the gap is already met.
 - The loader makes one more ranged read over its own range. `status` for a past or current date, and `mlm week WEEK_ID` for a past, current or future week, shows the right marks. Only the current week's marks change `required`. Closed weeks' carry-in, `owed` and the carry marker data are identical with and without marks, tested on a seeded week with a past day off.
 - A future day off appears in `mlm week` for its week and does not appear in `status` (which refuses future dates).
-- Header: `status` for a day off appends `  (day off)` after other suffixes. Test with `(yesterday)` plus day off, and with the splice suffix if one applies. Row: `mlm week` appends `  day off` after the duration and `(incl. ongoing)`, before `[!]`. Test a day-off row alone, with an ongoing stint, and with an anomaly marker.
+- Header: `status` for a day off appends `  (day off)` after other suffixes. Test with `(yesterday)` plus day off, and with the splice suffix if one applies. Row: `mlm week` appends `  day off` after the duration and `(incl. ongoing)`, before any `[!]` or `[i]` marker. Test a day-off row alone, with an ongoing stint, and with an anomaly marker.
 - Failure paths: a dropped days-off table makes `status` and `mlm week` exit 1 with the existing error line, and a storage-level test for the loader's own failure sits inline in `history.rs`, as for the other reads.
 - `mid-week week target`: set a target after marking a day off, assert `required` uses the new target over the remaining workdays.
 - Existing tests whose expected output changes: none expected, since no-day-off output is unchanged. The task plan names any inline test that builds the accounting by struct literal or calls the old daily-target and required functions, and updates each in place. This includes the literals in `render.rs` and `status.rs` and the daily-target unit tests in `week.rs`. The reason is signature or field change, not behavior change.
@@ -175,7 +181,7 @@ SPEC.md:
 - §7.1 `required` bullet. §7.1 and §7.2 show the two markers.
 - §7.1 passages on the Thursday-to-Friday form change and `over` meaning today's slice (around 1233-1240) and the "`Target:` and the headline's `left to` figure name different amounts" sentence.
 - §7.4 new lines. §6.1 new error causes. The schema section gets the new table and version 2.
-- §1.2 `+N` item and the "there is no `+N`" line (around 393): note that `off` and `delete off` take it.
+- §1.2 `+N` item and the "there is no `+N`" line in §3.6 (around 393): note that `off` and `delete off` take it.
 
 README.md:
 - Document `off`, `delete off` and the week-line rule. Fix the "no `+N`" lines (around 45 and 466).
@@ -184,7 +190,7 @@ NOTES.md:
 - A decision entry superseding decision 17's `÷ 5` rule for weeks with days off.
 
 AGENTS.md:
-- Layout: `history.rs` entry names the new ranged read. `storage.rs` entry names the new table and its three functions. Current-state list adds `off` and `delete off`.
+- Layout: `history.rs` entry names the new ranged read. `storage.rs` entry names the new table and its three functions. `date.rs` names the days-off `DATE` parser, `cli.rs` and `commands.rs` the new commands. Current-state list adds `off` and `delete off`.
 
 CHANGELOG (`v0.7.0` notes):
 - A database opened by `v0.7.0` gets schema version 2, and an older mlm then refuses it with `could not migrate database`, exit 1.
@@ -198,12 +204,12 @@ Commit prefix: the implementation commits that change user-visible behavior take
 | inline tests in `src/db.rs`, `src/storage.rs` | T1 |
 | inline tests in `src/date.rs` | T2 |
 | inline tests in `src/cli.rs`, `src/commands.rs`; `tests/days_off_cli.rs` | T3 |
-| inline tests in `src/week.rs`, `src/history.rs`, `src/render.rs`, `src/status.rs`, `src/week_view.rs`; `tests/days_off_status_cli.rs`; `tests/days_off_read_errors.rs` | T4 |
+| inline tests in `src/week.rs`, `src/history.rs`, `src/render.rs`, `src/status.rs`, `src/week_view.rs`, `src/carry_scan.rs`; `tests/days_off_status_cli.rs`; `tests/days_off_read_errors.rs` | T4 |
 
 ## 9. Risks and ambiguities
 
 - **Task count versus file coupling.** T4 is large because `required`'s inputs flow through five files that cannot compile apart. Splitting would force two tasks to own the same file. If the coordinator wants smaller dispatches, sequence T4 as two commits in one worktree (engine and loader, then display), not as two tasks.
-- **Accounting shape.** Adding a field to the accounting struct versus adding an argument to the required function is left to the T4 task plan. Both are contained in T4's files. A field change touches test literals in `render.rs`, `status.rs` and `week.rs` (all T4). Prefer whichever keeps `week_headline` and `required_and_gap` call sites smallest.
+- **Accounting shape.** Decided: the current week's days off reach the required computation as an added argument, not as a field on the per-week accounting struct. The accounting is built for every week of the walk and copied freely, and only the current week's `required` needs the marks.
 - **Weekend error shape.** The spec says the weekend error keeps the `invalid DATE` shape (§3.1), so it is a new cause on the shared error. The review (F5) flagged the earlier mismatch. This plan takes the spec's reading.
 - **`+N` only through the days-off parser.** If the task plan for T2 finds the shared offset helper cannot take a sign without loosening other commands, it must still keep every other command's rejection text unchanged (tested).
 - **Weekend error when today is a weekend.** `mlm off` on a Saturday errors. Tests must use explicit dates, not the run day.
