@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 198
+- **Next entry**: 199
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: `days-off` (merged, final review), target `v0.7.0`
+- **Active changeset**: `days-off` (fix pass merged, awaiting user triage before `main`), target `v0.7.0`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2798,6 +2798,22 @@ mark, 16h 00m with Friday off, 10h 40m with Monday and Friday off;
 `day off`; `off +4` (Saturday) exits 1 with the weekend cause; both
 date forms exit 2; `delete off` recreate line and `nothing to delete`.
 SPEC, README and AGENTS updated per the plan's §7.
+
+### 198. days-off final review and fix pass
+
+Final review ran on Opus (user-approved), ship-with-followups, three
+low findings (`plans/reports/days-off-final-review.md`). The box path
+failed under auto mode, so it ran the verification set via
+`--manifest-path` and drove `mlm` through a scratch test in its clone;
+every Tuesday figure of the 32h table matched. No mutation runs. F1
+(SPEC §7.1 header sentence order) and the AGENTS wrap fixed by the
+coordinator in `d63e3dd`; F3 rewrap merged as the fix pass
+(`29104bb`), 1238 tests green; F2 (schema-2 changelog line) is a
+release step. Phase 14 blocked: auto mode refused the fresh-eyes
+agent's `bwrap`-rewritten commands, so it never ran
+(`plans/reports/days-off-fresh-eyes.md`); the user decides how to
+re-run it. Stopped before merging to `main` for the user's
+known-issues pass.
 
 ## Open questions (still need answers)
 
