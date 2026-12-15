@@ -28,8 +28,18 @@ A week of 40h or more is unchanged.
 ## 1.2 Known issues
 
 - The rule assumes the short day falls at the end of the week. A
-  32h week with Monday off shows 8h behind on Monday, and the gap
-  closes only as later days run past 8h.
+  32h week with Monday off reads 8h behind from Monday through
+  Thursday, even at 8h a day. The gap closes on Friday, when
+  `required` stops growing.
+- A short week worked evenly over five days, e.g. 32h as 6h 24m a day,
+  was on pace under `÷ 5` and now reads behind Monday through
+  Thursday. No setting brings the old spread back.
+- Under 40h, `est. EOD` and `done for today` land later Monday through
+  Thursday, because more is due by end of day. A 32h week on Monday
+  with nothing carried in asks for 8h, not 6h 24m.
+- Once `required` equals the target before Friday, e.g. a 20h week on
+  Wednesday, `over` on the week line means the whole target is met,
+  and the line still reads `by end of <Weekday>`.
 
 ## 2. Prerequisites
 
@@ -70,7 +80,8 @@ None.
 - Unit tests on `required`, Monday through Sunday, for each row of
   §3's table.
 - The existing tests built on a target under 40h get new expected
-  figures from §3. Tests built on 40h or more keep theirs.
+  figures from §3. Tests built on 40h or more keep theirs. The plan
+  names each test that changes.
 - A CLI test with a 32h target on a Tuesday: the week line reads
   `left to 16h 00m by end of Tuesday`, and `est. EOD` lands 16h minus
   fulfillment after the open start.
@@ -78,12 +89,21 @@ None.
 
 ## 5. Docs
 
-- SPEC.md §2.4 states the new daily target and `required`. §7.1's
-  `required` bullet and its test notes follow.
+- SPEC.md §2.4 states the new daily target and `required`, and limits
+  the "up to 4 minutes above `5 × daily target`" note to targets of
+  40h and up.
+- SPEC.md §7.1's `required` bullet, its "`over` means today's slice is
+  met" passage, and the F9b test note follow. NOTES.md gets a decision
+  entry that supersedes decision 17's `÷ 5` rule for targets under 40h.
 - README.md's week-line paragraph states the 8h floor and the cap at
   the target.
+- `--help`'s `left to / over` entry (`src/cli.rs`) drops "one fifth
+  per weekday so far" for wording true under both rules.
+- Code comments and test names in `src/week.rs` that describe `÷ 5`
+  follow the new rule.
 - The implementation commit takes `fix:`, so git-cliff lists it.
 
 ## Interaction with the project spec
 
-- SPEC.md §2.4 and §7.1 change per §5. No other section changes.
+- SPEC.md §2.4 and §7.1 change per §5, in every passage that states
+  the `÷ 5` rule or its consequences. No other section changes.
