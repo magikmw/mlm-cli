@@ -67,12 +67,21 @@ CREATE TABLE week_targets (
 );
 "#;
 
+/// Days-off table (migration 0002). FROZEN once released.
+const MIGRATION_0002_DAYS_OFF: &str = r#"
+CREATE TABLE days_off (
+    "date" TEXT NOT NULL PRIMARY KEY
+);
+"#;
+
 /// Ordered, embedded migration set. Index 0 == schema version 1.
 ///
 /// INVARIANT: once a release ships, an entry in this slice is FROZEN.
 /// Schema changes are appended as new entries, never edits.
-const MIGRATION_SLICE: &[M<'static>] =
-    &[M::up(MIGRATION_0001_BASELINE).comment("baseline: punches, notes, week_targets")];
+const MIGRATION_SLICE: &[M<'static>] = &[
+    M::up(MIGRATION_0001_BASELINE).comment("baseline: punches, notes, week_targets"),
+    M::up(MIGRATION_0002_DAYS_OFF).comment("days_off"),
+];
 
 /// Borrowing view over `MIGRATION_SLICE`. Cheap (no allocation).
 fn migrations() -> Migrations<'static> {
@@ -276,6 +285,7 @@ mod tests {
                     ("target_minutes", "INTEGER", true),
                 ],
             ),
+            ("days_off", &[("date", "TEXT", true)]),
         ];
 
         for (table, columns) in expected {
@@ -309,15 +319,15 @@ mod tests {
 
     // T3
     #[test]
-    fn fresh_connect_lands_on_schema_version_one_without_a_migrations_table() {
+    fn fresh_connect_lands_on_schema_version_two_without_a_migrations_table() {
         let (_dir, path) = temp_db();
         let conn = connect_at(&path).expect("connect");
 
-        assert_eq!(user_version(&conn), 1);
+        assert_eq!(user_version(&conn), 2);
         assert_eq!(migrations().pending_migrations(&conn).expect("pending"), 0);
         assert_eq!(
             usize::from(migrations().current_version(&conn).expect("current")),
-            1
+            2
         );
 
         // Bookkeeping is PRAGMA user_version; no table is ever created.
@@ -345,7 +355,7 @@ mod tests {
         }
 
         let conn = connect_at(&path).expect("second connect");
-        assert_eq!(user_version(&conn), 1);
+        assert_eq!(user_version(&conn), 2);
         assert_eq!(migrations().pending_migrations(&conn).expect("pending"), 0);
 
         let row: (String, String, String) = conn
@@ -748,13 +758,96 @@ mod tests {
         let mut conn = Connection::open_in_memory().expect("open in memory");
         apply_migrations(&mut conn).expect("migrate in memory");
 
-        assert_eq!(user_version(&conn), 1);
+        assert_eq!(user_version(&conn), 2);
         assert_eq!(migrations().pending_migrations(&conn).expect("pending"), 0);
         insert_punch(&conn, "2026-09-12T09:00:00Z", "2026-09-12", "start").expect("insert");
 
         // Idempotent second application.
         apply_migrations(&mut conn).expect("second migrate");
         assert_eq!(count(&conn, "punches"), 1);
+    }
+
+    #[test]
+    fn days_off_table_primary_key_rejects_duplicates_and_nulls() {
+        let (_dir, path) = temp_db();
+        let conn = connect_at(&path).expect("connect");
+
+        conn.execute("INSERT INTO days_off (\"date\") VALUES ('2026-12-18')", [])
+            .expect("first insert");
+
+        let dup = conn
+            .execute("INSERT INTO days_off (\"date\") VALUES ('2026-12-18')", [])
+            .expect_err("duplicate date must be rejected");
+        assert!(is_constraint_violation(&dup), "got {dup:?}");
+
+        let null = conn
+            .execute("INSERT INTO days_off (\"date\") VALUES (NULL)", [])
+            .expect_err("NULL date must be rejected");
+        assert!(is_constraint_violation(&null), "got {null:?}");
+
+        assert_eq!(count(&conn, "days_off"), 1);
+    }
+
+    #[test]
+    fn version_one_database_migrates_to_two_and_keeps_its_rows() {
+        let (_dir, path) = temp_db();
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create parent");
+
+        {
+            let mut old = Connection::open(&path).expect("open");
+            Migrations::from_slice(&MIGRATION_SLICE[..1])
+                .to_latest(&mut old)
+                .expect("apply baseline only");
+            assert_eq!(user_version(&old), 1);
+            let has_days_off: i64 = old
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name = 'days_off'",
+                    [],
+                    |r| r.get(0),
+                )
+                .expect("query sqlite_master");
+            assert_eq!(has_days_off, 0);
+
+            insert_punch(&old, "2026-12-14T09:00:00Z", "2026-12-14", "start")
+                .expect("insert punch");
+            old.execute(
+                "INSERT INTO notes (\"date\", body, created_at_utc) \
+                 VALUES ('2026-12-14', 'n', '2026-12-14T09:00:00Z')",
+                [],
+            )
+            .expect("insert note");
+            old.execute(
+                "INSERT INTO week_targets (week_id, target_minutes) VALUES ('2026-50', 1800)",
+                [],
+            )
+            .expect("insert target");
+        }
+
+        let conn = connect_at(&path).expect("upgrade in place");
+        assert_eq!(user_version(&conn), 2);
+        assert_eq!(migrations().pending_migrations(&conn).expect("pending"), 0);
+        assert_eq!(count(&conn, "days_off"), 0);
+        assert_eq!(count(&conn, "punches"), 1);
+        assert_eq!(count(&conn, "notes"), 1);
+        assert_eq!(count(&conn, "week_targets"), 1);
+
+        let row: (String, String, String) = conn
+            .query_row("SELECT at_utc, \"date\", kind FROM punches", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .expect("punch survives");
+        assert_eq!(
+            row,
+            (
+                "2026-12-14T09:00:00Z".to_string(),
+                "2026-12-14".to_string(),
+                "start".to_string()
+            )
+        );
+        let target: i64 = conn
+            .query_row("SELECT target_minutes FROM week_targets", [], |r| r.get(0))
+            .expect("target survives");
+        assert_eq!(target, 1800);
     }
 
     // T18 — MLM_DB_PATH is honored.
