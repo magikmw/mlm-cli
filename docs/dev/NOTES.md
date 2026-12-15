@@ -10,7 +10,7 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 196
+- **Next entry**: 197
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
 - **Active changeset**: `days-off` (task plans), target `v0.7.0`
@@ -2768,6 +2768,18 @@ is the coordinator's at the merge gate. The 11 undeclared gaps are
 held for the user's known-issues pass before merge to `main`. User
 standing instruction: run the ladder to the end, final review on Opus
 (approved), stop before merging to `main`.
+
+### 196. days-off task plans written
+
+Four task plans under `plans/days-off-task-*.md`. Signatures pinned by
+T1 (`insert_day_off`, `delete_day_off`, `days_off_in_range`) and T2
+(`resolve_day_off_date`, new `Cause` variants `DayOffShape`, `Weekend`).
+T4 passes a `Workdays` set as an argument; `WeekAccounting` unchanged.
+Coordinator decisions: the `--help` glossary in `src/cli.rs` (T3) gains
+a `day off` entry for the new markers; the `(yesterday)` header test
+in the changeset plan was wrong (no such header suffix), T4 tests the
+day-off suffix against the splice suffix. No clock injection in the
+binary, so current-week cases are inline tests with a fixed `now`.
 
 ## Open questions (still need answers)
 
