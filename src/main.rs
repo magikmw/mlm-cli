@@ -62,13 +62,16 @@ fn dispatch<W: Write>(cli: &Cli, now: &ZonedDateTime, out: &mut W) -> anyhow::Re
         Command::Start(a) => commands::start(&mut conn, now, a),
         Command::Stop(a) => commands::stop(&mut conn, now, a),
         Command::Note(a) => commands::note(&mut conn, now, a),
+        Command::Off(a) => commands::off(&conn, now, a, out),
         // `delete note`/`delete punch`: list mode (no id) or delete
-        // mode (id given), per SPEC §3.9. Both branches share one
-        // required subcommand enum (`DeleteTarget`, no `Option`
-        // wrapper, unlike `Week`'s `action`) so there is no `None` arm.
+        // mode (id given), per SPEC §3.9. `delete off` unmarks a date.
+        // All targets share one required subcommand enum
+        // (`DeleteTarget`, no `Option` wrapper, unlike `Week`'s
+        // `action`) so there is no `None` arm.
         Command::Delete(args) => match &args.target {
             DeleteTarget::Note(a) => commands::delete_note(&conn, now, a, out),
             DeleteTarget::Punch(a) => commands::delete_punch(&conn, now, a, out),
+            DeleteTarget::Off(a) => commands::delete_off(&conn, now, a, out),
         },
         // `week`/`week target`: `action: Some(Target(..))` routes to
         // `week_target::run`; `action: None` renders the week view.
