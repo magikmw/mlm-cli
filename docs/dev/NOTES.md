@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 193
+- **Next entry**: 194
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: `short-week-required` (spec review), target `v0.6.2`
+- **Active changeset**: `days-off` (spec review), target `v0.7.0`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2730,6 +2730,18 @@ Monday through Thursday `required = min(target, daily × weekday)`.
 No schema change. Known issue: a day off early in the week shows
 behind until later days catch up. Spec:
 `specs/2026-12-15-short-week-required.md`, against `v0.6.1`.
+
+### 193. Pivot to days off
+
+Spec review of entry 192 (`plans/reports/days-off-option1-spec-review.md`)
+showed the 8h floor puts evenly spread short weeks, and weeks with
+Monday off, behind every Monday through Thursday. The user trusts the
+week line for exactly how much to work today, so option 1 is dropped
+for option 3, marked days off. Decisions: a day off spreads the
+target over the remaining workdays and never changes the target
+(option A); `mlm off [DATE]` and `mlm delete off [DATE]`; their `DATE`
+takes `+N` too. Changeset renamed `days-off`, spec
+`specs/2026-12-15-days-off.md`.
 
 ## Open questions (still need answers)
 
