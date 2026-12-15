@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 192
+- **Next entry**: 193
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: none
+- **Active changeset**: `short-week-required` (spec review), target `v0.6.2`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2720,6 +2720,16 @@ original expected strings. Deviations are in
 clippy, 1091 tests; a release build with an `i64::MAX` target and an
 open stint prints `168h 00m` and exits 0. Phase 13 skipped as a small
 fix, phase 14 skipped per entry 188.
+
+### 192. short-week-required: 8h daily floor
+
+The user found a 32h week asked for 12h 48m by end of Tuesday, where
+they expect 16h. Option 1 chosen from three (fixed 8h floor; a stored
+workday count; marked days off): daily target = `max(target ÷ 5, 8h)`,
+Monday through Thursday `required = min(target, daily × weekday)`.
+No schema change. Known issue: a day off early in the week shows
+behind until later days catch up. Spec:
+`specs/2026-12-15-short-week-required.md`, against `v0.6.1`.
 
 ## Open questions (still need answers)
 
