@@ -1,9 +1,9 @@
 //! Punch and note storage (SPEC.md §2.1, §2.3, §6.1).
 //!
 //! Owns the `Punch`/`PunchKind`/`Note` types and every read/write over
-//! the `punches`/`notes`/`days_off` tables. Every local-to-UTC conversion takes the
-//! time zone as an explicit parameter — there is no ambient zone and no
-//! hidden clock read anywhere in this module.
+//! the `punches`/`notes`/`days_off` tables. Every local-to-UTC conversion
+//! takes the time zone as an explicit parameter — there is no ambient
+//! zone and no hidden clock read anywhere in this module.
 
 use std::fmt;
 

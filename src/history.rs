@@ -1,11 +1,12 @@
 //! Shared history loader for `status` and `mlm week` (SPEC §2.4).
 //!
 //! One earliest-date read, one ranged punch read, one ranged target read
-//! and one ranged days-off read feed the week ledger and hand back the bucketed punches, so every
-//! consumer works from the same data. The loader visits only dates that
-//! have punches, so a far-future week id costs nothing extra. Any storage
-//! failure is an error, never a default. `mlm week --notes` makes one
-//! ranged note read of its own, outside this loader.
+//! and one ranged days-off read feed the week ledger and hand back the
+//! bucketed punches, so every consumer works from the same data. The
+//! loader visits only dates that have punches, so a far-future week id
+//! costs nothing extra. Any storage failure is an error, never a
+//! default. `mlm week --notes` makes one ranged note read of its own,
+//! outside this loader.
 
 use std::collections::{BTreeMap, BTreeSet};
 
