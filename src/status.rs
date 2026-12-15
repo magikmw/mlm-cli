@@ -44,7 +44,7 @@ use crate::render::{self, CarryMarker, local_time};
 use crate::stint::{self, DayStints};
 use crate::storage;
 use crate::time::format_minutes;
-use crate::week::{self, WeekAccounting};
+use crate::week::{self, WeekAccounting, Workdays};
 
 /// The lookback scan lives in `lookback.rs`. These re-exports keep the
 /// old `status::lookback` paths valid for `commands.rs`.
@@ -161,6 +161,9 @@ pub struct StatusView {
     /// previous day's stint)"`. `None` when no splice consumed
     /// `target_date`'s first punch.
     pub receiving_date_suffix: Option<String>,
+    /// True when `DATE` is a day off. `render` appends
+    /// `render::DAY_OFF_HEADER_SUFFIX` after every other header suffix.
+    pub is_day_off: bool,
     /// Total for `DATE` (§2.4): its completed stints, plus live minutes
     /// when `DATE` is today.
     pub day_total_minutes: i64,
@@ -298,6 +301,9 @@ pub fn render(view: &StatusView) -> String {
     if let Some(suffix) = &view.receiving_date_suffix {
         header_line.push_str(suffix);
     }
+    if view.is_day_off {
+        header_line.push_str(render::DAY_OFF_HEADER_SUFFIX);
+    }
     let mut lines: Vec<String> = vec![
         header_line,
         String::new(),
@@ -330,8 +336,8 @@ pub fn render(view: &StatusView) -> String {
 /// The single call site for `render::status_week_line`. It takes the
 /// whole `WeekAccounting` by reference so the fulfillment/target/owed
 /// fields can never be transposed by a typo at a call site.
-fn week_line(acct: &WeekAccounting, today: Date) -> String {
-    render::status_week_line(acct, today)
+fn week_line(acct: &WeekAccounting, today: Date, workdays: Workdays) -> String {
+    render::status_week_line(acct, today, workdays)
 }
 
 /// Builds stint rows from `DayStints`, sorted by start time ascending
@@ -397,8 +403,9 @@ fn today_eod(
     live: i64,
     today: Date,
     tz: &TimeZone,
+    workdays: Workdays,
 ) -> Option<EodState> {
-    let (_, gap_minutes) = week::required_and_gap(acct, today);
+    let (_, gap_minutes) = week::required_and_gap(acct, today, workdays);
     day.open
         .last()
         .map(|o| est_eod(o, gap_minutes + live, gap_minutes, today, tz))
@@ -503,7 +510,8 @@ pub fn resolve(
     let has_open_stint = ctx.day.is_ongoing();
 
     let acct = history.accounting(target_week);
-    let week_line_str = week_line(&acct, today);
+    let workdays = history.workdays(target_week);
+    let week_line_str = week_line(&acct, today, workdays);
 
     let facts = anomalies::build_facts(&ctx, &buckets, target_date, today, now_utc, tz);
     let lookback_lines = if is_today {
@@ -515,7 +523,7 @@ pub fn resolve(
     let anomaly_lines = compose_anomaly_lines(&facts, lookback_lines, marker.as_ref(), tz);
 
     let eod = if is_today {
-        today_eod(&acct, &ctx.day, live, today, tz)
+        today_eod(&acct, &ctx.day, live, today, tz, workdays)
     } else {
         None
     };
@@ -527,6 +535,7 @@ pub fn resolve(
     Ok(StatusView {
         header: date::format_date_with_weekday(target_date),
         receiving_date_suffix,
+        is_day_off: history.is_day_off(target_date),
         day_total_minutes,
         has_open_stint,
         eod,
@@ -620,10 +629,11 @@ mod tests {
         StatusView {
             header: "Thu 2026-02-12".to_string(),
             receiving_date_suffix: None,
+            is_day_off: false,
             day_total_minutes: 0,
             has_open_stint: false,
             eod: None,
-            week_line: week_line(&current_week_acct(645, 1755, 2400), today()),
+            week_line: week_line(&current_week_acct(645, 1755, 2400), today(), Workdays::FULL),
             anomaly_lines: vec![],
             overnight: None,
             stints: vec![],
@@ -662,7 +672,7 @@ mod tests {
         let out = render(&view);
         let expected = format!(
             "Thu 2026-02-12\n\nDay total:     00h 00m\n{}\n",
-            week_line(&current_week_acct(645, 1755, 2400), today())
+            week_line(&current_week_acct(645, 1755, 2400), today(), Workdays::FULL)
         );
         assert_eq!(out, expected);
         assert_eq!(out.lines().count(), 4);
@@ -1078,7 +1088,7 @@ mod tests {
             day_total_minutes: 375,
             has_open_stint: false,
             eod: None,
-            week_line: week_line(&closed_week_acct(wk(2026, 2), 100), today()),
+            week_line: week_line(&closed_week_acct(wk(2026, 2), 100), today(), Workdays::FULL),
             anomaly_lines: vec![],
             overnight: None,
             stints: vec![StintLine {
@@ -1090,6 +1100,7 @@ mod tests {
             }],
             notes: vec![],
             receiving_date_suffix: None,
+            is_day_off: false,
             open_stint_age: OpenStintAge::Today,
         };
         let out = render(&view);
@@ -1209,7 +1220,7 @@ mod tests {
             day_total_minutes: 460,
             has_open_stint: true,
             eod: Some(EodState::At(t(20, 30), EodDay::Today)),
-            week_line: week_line(&acct, today()),
+            week_line: week_line(&acct, today(), Workdays::FULL),
             anomaly_lines: vec![],
             overnight: None,
             stints: vec![
@@ -1240,6 +1251,7 @@ mod tests {
                 "started punch pairing tests".to_string(),
             ],
             receiving_date_suffix: None,
+            is_day_off: false,
             open_stint_age: OpenStintAge::Today,
         };
         let out = render(&view);
@@ -1303,7 +1315,7 @@ mod tests {
             day_total_minutes: 445,
             has_open_stint: true,
             eod: Some(EodState::At(t(20, 30), EodDay::Today)),
-            week_line: week_line(&acct, today()),
+            week_line: week_line(&acct, today(), Workdays::FULL),
             anomaly_lines: vec![],
             overnight: None,
             stints: vec![StintLine {
@@ -1315,6 +1327,7 @@ mod tests {
             }],
             notes: vec![],
             receiving_date_suffix: None,
+            is_day_off: false,
             open_stint_age: OpenStintAge::Today,
         });
         let t7 = render(&StatusView {
@@ -1322,7 +1335,7 @@ mod tests {
             day_total_minutes: 375,
             has_open_stint: false,
             eod: None,
-            week_line: week_line(&closed_week_acct(wk(2026, 2), 100), today()),
+            week_line: week_line(&closed_week_acct(wk(2026, 2), 100), today(), Workdays::FULL),
             anomaly_lines: vec![],
             overnight: None,
             stints: vec![StintLine {
@@ -1334,6 +1347,7 @@ mod tests {
             }],
             notes: vec![],
             receiving_date_suffix: None,
+            is_day_off: false,
             open_stint_age: OpenStintAge::Today,
         });
         let mut t6b_view = base_view();
@@ -1357,7 +1371,7 @@ mod tests {
             day_total_minutes: 445,
             has_open_stint: true,
             eod: Some(EodState::At(t(20, 30), EodDay::Today)),
-            week_line: week_line(&acct, today()),
+            week_line: week_line(&acct, today(), Workdays::FULL),
             anomaly_lines: vec!["[!] orphaned end at 18:00 (no matching start)".to_string()],
             overnight: None,
             stints: vec![StintLine {
@@ -1369,6 +1383,7 @@ mod tests {
             }],
             notes: vec!["ascii only note".to_string()],
             receiving_date_suffix: None,
+            is_day_off: false,
             open_stint_age: OpenStintAge::Today,
         };
         let out = render(&ascii_view);
@@ -1829,7 +1844,10 @@ mod tests {
             Some("  (00:45 continues previous day's stint)".to_string())
         );
         let expected_week = current_week_acct(2400 - 75, 75, 2400);
-        assert_eq!(view.week_line, week_line(&expected_week, today()));
+        assert_eq!(
+            view.week_line,
+            week_line(&expected_week, today(), Workdays::FULL)
+        );
         assert_eq!(view.day_total_minutes, 0);
     }
 
@@ -1848,7 +1866,10 @@ mod tests {
         // The recovered 75 minutes is the week's entire `worked`/
         // `fulfillment` -- no other data seeded, no prior week's carry.
         let expected = current_week_acct(2400 - 75, 75, 2400);
-        assert_eq!(view.week_line, week_line(&expected, today()));
+        assert_eq!(
+            view.week_line,
+            week_line(&expected, today(), Workdays::FULL)
+        );
     }
 
     // Fix B/resolve()-level: an open stint whose gap is already <= 0 takes
@@ -2044,8 +2065,8 @@ mod tests {
     #[test]
     fn week_line_matches_status_week_line_field_for_field() {
         let acct = current_week_acct(645, 1755, 2400);
-        let want = render::status_week_line(&acct, today());
-        assert_eq!(week_line(&acct, today()), want);
+        let want = render::status_week_line(&acct, today(), Workdays::FULL);
+        assert_eq!(week_line(&acct, today(), Workdays::FULL), want);
     }
 
     // -----------------------------------------------------------------
@@ -3741,5 +3762,224 @@ Week 2026-40:  03h 20m left to 32h 00m by end of Thursday (fulfillment 28h 40m =
             out.contains("ongoing - duration as of right now, not a running total"),
             "{out}"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // days off (SPEC §3.4, §3.5)
+    // -----------------------------------------------------------------
+
+    fn mark_off(conn: &Connection, date: Date) {
+        conn.execute(
+            "INSERT INTO days_off (date) VALUES (?1)",
+            [date.to_string()],
+        )
+        .expect("mark day off");
+    }
+
+    fn first_line(view: &StatusView) -> String {
+        render(view).lines().next().expect("header").to_string()
+    }
+
+    #[test]
+    fn day_off_header_suffix_renders_after_the_splice_suffix() {
+        let plain = render(&base_view());
+        let mut view = base_view();
+        view.is_day_off = true;
+        let out = render(&view);
+        assert_eq!(out.lines().next().unwrap(), "Thu 2026-02-12  (day off)");
+        assert_eq!(
+            out.lines().skip(1).collect::<Vec<_>>(),
+            plain.lines().skip(1).collect::<Vec<_>>()
+        );
+
+        view.receiving_date_suffix = Some("  (00:45 continues previous day's stint)".into());
+        assert_eq!(
+            first_line(&view),
+            "Thu 2026-02-12  (00:45 continues previous day's stint)  (day off)"
+        );
+    }
+
+    #[test]
+    fn resolve_marks_the_header_of_a_day_off() {
+        let conn = test_db();
+        mark_off(&conn, d(2026, 2, 11));
+        let view = resolve(Some("2026-02-11"), &now_thu_1800(), &conn).expect("resolve");
+        assert!(view.is_day_off);
+        assert_eq!(first_line(&view), "Wed 2026-02-11  (day off)");
+        let today_view = resolve(None, &now_thu_1800(), &conn).expect("resolve");
+        assert!(!today_view.is_day_off);
+        assert_eq!(first_line(&today_view), "Thu 2026-02-12");
+    }
+
+    #[test]
+    fn resolve_day_off_with_a_splice_puts_day_off_last() {
+        let conn = test_db();
+        mark_off(&conn, d(2026, 2, 10));
+        punch(&conn, PunchKind::Start, d(2026, 2, 9), t(23, 30));
+        punch(&conn, PunchKind::End, d(2026, 2, 10), t(0, 45));
+        let view = resolve(Some("2026-02-10"), &now_thu_1800(), &conn).expect("resolve");
+        let line = first_line(&view);
+        assert!(line.starts_with("Tue 2026-02-10  ("), "{line}");
+        assert!(line.ends_with(")  (day off)"), "{line}");
+        assert!(line.contains("continues previous day's stint"), "{line}");
+    }
+
+    #[test]
+    fn resolve_friday_off_thursday_required_is_full_target() {
+        let conn = test_db();
+        week_target::set_week_target(&conn, &wk(2026, 7), 1920).expect("set target");
+        mark_off(&conn, d(2026, 2, 13));
+        assert_eq!(
+            week_line_for(&conn, &now_thu_1800()),
+            "Week 2026-07:  32h 00m left to 32h 00m by end of Thursday (fulfillment 00h 00m / target 32h 00m)"
+        );
+    }
+
+    #[test]
+    fn resolve_monday_off_monday_reads_zero_required() {
+        let conn = test_db();
+        week_target::set_week_target(&conn, &wk(2026, 7), 1920).expect("set target");
+        mark_off(&conn, d(2026, 2, 9));
+        let monday = zdt_utc(2026, 2, 9, 12, 0, 0);
+        assert_eq!(
+            week_line_for(&conn, &monday),
+            "Week 2026-07:  00h 00m left to 00h 00m by end of Monday (fulfillment 00h 00m / target 32h 00m)"
+        );
+        punch(&conn, PunchKind::Start, d(2026, 2, 9), t(9, 0));
+        punch(&conn, PunchKind::End, d(2026, 2, 9), t(10, 0));
+        assert_eq!(
+            week_line_for(&conn, &monday),
+            "Week 2026-07:  01h 00m over 00h 00m by end of Monday (fulfillment 01h 00m / target 32h 00m)"
+        );
+    }
+
+    #[test]
+    fn resolve_required_table_32h_every_row() {
+        let rows: [(Option<Date>, [i64; 5]); 4] = [
+            (None, [384, 768, 1152, 1536, 1920]),
+            (Some(d(2026, 2, 13)), [480, 960, 1440, 1920, 1920]),
+            (Some(d(2026, 2, 9)), [0, 480, 960, 1440, 1920]),
+            (Some(d(2026, 2, 11)), [480, 960, 960, 1440, 1920]),
+        ];
+        for (mark, cells) in rows {
+            let conn = test_db();
+            week_target::set_week_target(&conn, &wk(2026, 7), 1920).expect("set target");
+            if let Some(date) = mark {
+                mark_off(&conn, date);
+            }
+            for (i, cell) in cells.iter().enumerate() {
+                let now = zdt_utc(2026, 2, 9 + i as u32, 12, 0, 0);
+                let line = week_line_for(&conn, &now);
+                assert!(
+                    line.contains(&format!("left to {} ", format_minutes(*cell))),
+                    "mark {mark:?} weekday {}: {line}",
+                    i + 1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_five_days_off_asks_the_full_target_from_monday() {
+        let conn = test_db();
+        week_target::set_week_target(&conn, &wk(2026, 7), 1920).expect("set target");
+        for day in 9..=13 {
+            mark_off(&conn, d(2026, 2, day));
+        }
+        let monday = week_line_for(&conn, &zdt_utc(2026, 2, 9, 12, 0, 0));
+        assert!(
+            monday.contains("32h 00m left to 32h 00m by end of Monday"),
+            "{monday}"
+        );
+        let friday = week_line_for(&conn, &zdt_utc(2026, 2, 13, 12, 0, 0));
+        assert!(
+            friday.contains("32h 00m left to 32h 00m target"),
+            "{friday}"
+        );
+    }
+
+    #[test]
+    fn resolve_day_off_with_open_stint_est_eod_follows_the_formula() {
+        let build = |monday_end: (u32, u32)| {
+            let conn = test_db();
+            week_target::set_week_target(&conn, &wk(2026, 7), 480).expect("set target");
+            mark_off(&conn, d(2026, 2, 12));
+            mark_off(&conn, d(2026, 2, 13));
+            punch(&conn, PunchKind::Start, d(2026, 2, 9), t(9, 0));
+            punch(
+                &conn,
+                PunchKind::End,
+                d(2026, 2, 9),
+                t(monday_end.0, monday_end.1),
+            );
+            punch(&conn, PunchKind::Start, d(2026, 2, 12), t(17, 0));
+            render(&resolve(None, &now_thu_1800(), &conn).expect("resolve"))
+        };
+        // Monday 420 min + 60 live = 480 = the whole target.
+        let done = build((16, 0));
+        assert!(done.contains(", done for today"), "{done}");
+        // Monday 400 min + 60 live leaves 20; the open stint ends 80 min
+        // after its 17:00 start.
+        let short = build((15, 40));
+        assert!(short.contains("est. EOD 18:20"), "{short}");
+    }
+
+    #[test]
+    fn resolve_set_week_target_after_marking_uses_the_new_target() {
+        let conn = test_db();
+        mark_off(&conn, d(2026, 2, 13));
+        week_target::set_week_target(&conn, &wk(2026, 7), 1920).expect("set target");
+        assert!(
+            week_line_for(&conn, &now_thu_1800())
+                .contains("32h 00m left to 32h 00m by end of Thursday")
+        );
+        week_target::set_week_target(&conn, &wk(2026, 7), 960).expect("set target");
+        assert_eq!(
+            week_line_for(&conn, &now_thu_1800()),
+            "Week 2026-07:  16h 00m left to 16h 00m by end of Thursday (fulfillment 00h 00m / target 16h 00m)"
+        );
+        let tuesday = week_line_for(&conn, &zdt_utc(2026, 2, 10, 12, 0, 0));
+        assert!(
+            tuesday.contains("08h 00m left to 08h 00m by end of Tuesday"),
+            "{tuesday}"
+        );
+    }
+
+    #[test]
+    fn resolve_a_future_day_off_does_not_reach_status() {
+        let conn = test_db();
+        mark_off(&conn, d(2026, 2, 13));
+        let err = resolve(Some("2026-02-13"), &now_thu_1800(), &conn).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("to view a future week, run mlm week WEEK_ID"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn resolve_closed_week_figures_ignore_a_past_day_off() {
+        let build = |marked: bool| {
+            let conn = test_db();
+            punch(&conn, PunchKind::Start, d(2026, 2, 3), t(9, 0));
+            punch(&conn, PunchKind::End, d(2026, 2, 3), t(17, 0));
+            punch(&conn, PunchKind::Start, d(2026, 2, 5), t(9, 0));
+            if marked {
+                mark_off(&conn, d(2026, 2, 4));
+            }
+            resolve(Some("2026-02-04"), &now_thu_1800(), &conn).expect("resolve")
+        };
+        let (plain, marked) = (build(false), build(true));
+        assert_eq!(plain.week_line, marked.week_line);
+        assert_eq!(plain.anomaly_lines, marked.anomaly_lines);
+        assert!(marked.is_day_off && !plain.is_day_off);
+        assert_eq!(first_line(&marked), "Wed 2026-02-04  (day off)");
+    }
+
+    #[test]
+    fn resolve_fails_when_the_days_off_table_is_dropped() {
+        let conn = test_db();
+        conn.execute("DROP TABLE days_off", []).unwrap();
+        assert!(resolve(None, &now_thu_1800(), &conn).is_err());
     }
 }

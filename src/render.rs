@@ -16,7 +16,7 @@ use jiff::tz::TimeZone;
 use crate::date::{WeekId, format_date_with_weekday, format_weekday_full};
 use crate::storage::Punch;
 use crate::time::format_minutes;
-use crate::week::{self, WeekAccounting};
+use crate::week::{self, WeekAccounting, Workdays};
 
 /// Width of the left-hand label column shared by §7.1's lead lines and
 /// §7.2's trailing block. Labels are left-aligned and padded to this
@@ -51,12 +51,13 @@ pub fn week_framing(week: WeekId, today: Date) -> WeekFraming {
 }
 
 /// The point-in-time headline for the current week: `gap` is
-/// `required - fulfillment`, where `required` is the slice of the target due
-/// by the end of `today`. Monday to Thursday it names that slice and
-/// today's weekday. Friday to Sunday the slice is the whole target, so the
-/// line names the target alone.
-fn current_week_headline(acct: &WeekAccounting, today: Date) -> String {
-    let (required, gap) = week::required_and_gap(acct, today);
+/// `required - fulfillment`, where `required` is the daily target times the
+/// workdays on or before today, or the whole target from the last workday on
+/// (SPEC §3.4). Monday to Thursday the line names that figure and today's
+/// weekday, even when it equals the target. Friday to Sunday it names the
+/// target alone.
+fn current_week_headline(acct: &WeekAccounting, today: Date, workdays: Workdays) -> String {
+    let (required, gap) = week::required_and_gap(acct, today, workdays);
     let (word, magnitude) = if gap >= 0 {
         ("left to", gap)
     } else {
@@ -82,9 +83,10 @@ fn current_week_headline(acct: &WeekAccounting, today: Date) -> String {
 /// signed `owed`. `today` is the injected "now" date,
 /// so the weekday in the deadline phrase is always *today's*, never that of
 /// whatever date the caller happens to be displaying (§7.1, F11).
-pub fn week_headline(acct: &WeekAccounting, today: Date) -> String {
+/// `workdays` is the week's workday set, used only for the current week.
+pub fn week_headline(acct: &WeekAccounting, today: Date, workdays: Workdays) -> String {
     match week_framing(acct.week, today) {
-        WeekFraming::Current => current_week_headline(acct, today),
+        WeekFraming::Current => current_week_headline(acct, today, workdays),
         WeekFraming::Closed if acct.owed > 0 => {
             format!("Total behind: {}", format_minutes(acct.owed))
         }
@@ -94,9 +96,10 @@ pub fn week_headline(acct: &WeekAccounting, today: Date) -> String {
 
 /// The complete §7.1 week line, label and all, e.g.
 /// `Week 2026-07:  02h 45m left to 32h 00m by end of Thursday (fulfillment 29h 15m / target 40h 00m)`
-pub fn status_week_line(acct: &WeekAccounting, today: Date) -> String {
+/// `workdays` is the week's workday set, used only for the current week.
+pub fn status_week_line(acct: &WeekAccounting, today: Date, workdays: Workdays) -> String {
     let label = format!("Week {}:", acct.week);
-    let headline = week_headline(acct, today);
+    let headline = week_headline(acct, today, workdays);
     let parenthetical = match week_framing(acct.week, today) {
         WeekFraming::Current if acct.carry_in == 0 => format!(
             " (fulfillment {} / target {})",
@@ -123,6 +126,12 @@ pub fn status_week_line(acct: &WeekAccounting, today: Date) -> String {
 
 pub use crate::anomalies::{DateAnomalies, StaleOpenStart};
 pub use crate::lookback::{LookbackFinding, LookbackKind};
+
+/// Appended to a `status` header whose date is a day off.
+pub const DAY_OFF_HEADER_SUFFIX: &str = "  (day off)";
+
+/// Appended to a `mlm week` row whose date is a day off.
+pub const DAY_OFF_ROW_MARKER: &str = "  day off";
 
 /// The exact, unparameterized §7.2 footer line. The caller decides
 /// whether to append it (at least one row has `[!]`) and where (after
@@ -214,6 +223,29 @@ mod tests {
     use super::*;
     use crate::storage::PunchKind;
     use jiff::civil;
+    use std::collections::BTreeSet;
+
+    /// The no-day-off form the pre-days-off tests were written against.
+    fn week_headline(acct: &WeekAccounting, today: Date) -> String {
+        super::week_headline(acct, today, Workdays::FULL)
+    }
+
+    fn status_week_line(acct: &WeekAccounting, today: Date) -> String {
+        super::status_week_line(acct, today, Workdays::FULL)
+    }
+
+    /// Workdays of week 2026-07 with the numbered weekdays (Monday = 1) off.
+    fn off(weekdays: &[usize]) -> Workdays {
+        let week = wk(2026, 7);
+        let dates = week.dates();
+        let marked: BTreeSet<Date> = weekdays.iter().map(|w| dates[w - 1]).collect();
+        Workdays::of_week(week, &marked)
+    }
+
+    /// Week 2026-07 with a 32h target and `fulfillment`.
+    fn target_32h(fulfillment: i64) -> WeekAccounting {
+        acct(wk(2026, 7), 1920 - fulfillment, fulfillment, 1920, 0)
+    }
 
     fn d(y: i32, m: u32, day: u32) -> Date {
         Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
@@ -498,8 +530,8 @@ mod tests {
     }
 
     #[test]
-    fn pit_monday_to_thursday_required_is_floor_fifth_times_weekday() {
-        // 2011 / 5 floors to 402; Monday 402, Tuesday 804, Wednesday 1206.
+    fn pit_monday_to_thursday_required_is_floor_daily_times_weekday() {
+        // 2011 over five workdays floors to 402; Monday 402, Tuesday 804, Wednesday 1206.
         let acct = acct(wk(2026, 7), 2011, 0, 2011, 0);
         assert_eq!(
             week_headline(&acct, d(2026, 2, 9)),
@@ -828,5 +860,108 @@ mod tests {
             oldest: wk(2026, 1),
         };
         assert!(carry_marker_line(&m).is_ascii());
+    }
+
+    // ---- days off ----
+
+    #[test]
+    fn friday_off_thursday_reads_by_end_of_thursday_with_the_full_target() {
+        let thursday = d(2026, 2, 12);
+        let w = off(&[5]);
+        assert_eq!(
+            super::week_headline(&target_32h(0), thursday, w),
+            "32h 00m left to 32h 00m by end of Thursday"
+        );
+        assert_eq!(
+            super::week_headline(&target_32h(1920), thursday, w),
+            "00h 00m left to 32h 00m by end of Thursday"
+        );
+        assert_eq!(
+            super::week_headline(&target_32h(1921), thursday, w),
+            "00h 01m over 32h 00m by end of Thursday"
+        );
+    }
+
+    #[test]
+    fn friday_off_friday_reads_target_form() {
+        assert_eq!(
+            super::week_headline(&target_32h(0), d(2026, 2, 13), off(&[5])),
+            "32h 00m left to 32h 00m target"
+        );
+    }
+
+    #[test]
+    fn monday_off_monday_reads_zero_required() {
+        let monday = d(2026, 2, 9);
+        assert_eq!(
+            super::week_headline(&target_32h(0), monday, off(&[1])),
+            "00h 00m left to 00h 00m by end of Monday"
+        );
+        assert_eq!(
+            super::week_headline(&target_32h(30), monday, off(&[1])),
+            "00h 30m over 00h 00m by end of Monday"
+        );
+    }
+
+    #[test]
+    fn wednesday_off_wednesday_required_equals_tuesday_figure() {
+        let w = off(&[3]);
+        assert_eq!(
+            super::week_headline(&target_32h(0), d(2026, 2, 10), w),
+            "16h 00m left to 16h 00m by end of Tuesday"
+        );
+        assert_eq!(
+            super::week_headline(&target_32h(0), d(2026, 2, 11), w),
+            "16h 00m left to 16h 00m by end of Wednesday"
+        );
+    }
+
+    #[test]
+    fn five_days_off_names_the_full_target_monday_to_thursday() {
+        let w = off(&[1, 2, 3, 4, 5]);
+        assert_eq!(
+            super::week_headline(&target_32h(0), d(2026, 2, 9), w),
+            "32h 00m left to 32h 00m by end of Monday"
+        );
+        assert_eq!(
+            super::week_headline(&target_32h(0), d(2026, 2, 12), w),
+            "32h 00m left to 32h 00m by end of Thursday"
+        );
+        assert_eq!(
+            super::week_headline(&target_32h(0), d(2026, 2, 13), w),
+            "32h 00m left to 32h 00m target"
+        );
+        assert_eq!(
+            super::week_headline(&target_32h(0), d(2026, 2, 15), w),
+            "32h 00m left to 32h 00m target"
+        );
+    }
+
+    #[test]
+    fn closed_week_headline_ignores_workdays() {
+        assert_eq!(
+            super::week_headline(
+                &closed(wk(2026, 6), 190),
+                d(2026, 2, 12),
+                off(&[1, 2, 3, 4, 5])
+            ),
+            "Total behind: 03h 10m"
+        );
+    }
+
+    #[test]
+    fn status_week_line_with_days_off_keeps_the_parenthetical() {
+        assert_eq!(
+            super::status_week_line(&target_32h(1755), d(2026, 2, 12), off(&[5])),
+            "Week 2026-07:  02h 45m left to 32h 00m by end of Thursday (fulfillment 29h 15m / target 32h 00m)"
+        );
+    }
+
+    #[test]
+    fn day_off_constants_are_plain_ascii() {
+        assert!(DAY_OFF_HEADER_SUFFIX.is_ascii());
+        assert!(DAY_OFF_ROW_MARKER.is_ascii());
+        assert_eq!(DAY_OFF_HEADER_SUFFIX, "  (day off)");
+        assert_eq!(DAY_OFF_ROW_MARKER, "  day off");
     }
 }
