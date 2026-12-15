@@ -17,6 +17,8 @@ date plus a short note of what you did, stored in SQLite.
   target, with each date's notes under its row on `-n/--notes`
 - `week target` — override a week's target hours and print the stored
   target back; any shortfall or surplus carries into the next week
+- `off` — mark a weekday as a day off, so the week's target spreads
+  over the days you work
 - `export notes` — print a date's, a week's or a month's notes as plain
   text, one per line, ready for a report or another tool
 - `delete note`/`delete punch` — list a date's entries and delete one
@@ -44,7 +46,8 @@ Not implemented yet:
 - 12-hour (AM/PM) time input — 24h only for now
 - `+N` relative notation for future weeks and months — a future week
   takes `YYYY-WW` or `WW`, and a future month `YYYY-MM` or `MM` (`-N`
-  for past ones works, see `week` and `export notes` below)
+  for past ones works, see `week` and `export notes` below). `off`
+  and `delete off` already take `+N` for a future day
 
 ### Possible issues
 
@@ -383,9 +386,14 @@ The estimated-EOD line only shows up when `DATE` is today (it needs
 "now" to mean anything). The week line prints for the current week
 whether or not `DATE` is today, and it always describes now. Its figure
 is the point-in-time gap, `required - fulfillment`, where `required` is
-the slice of the week's target due by the end of today. Monday through
-Thursday that is the target divided by 5 (rounded down to the minute)
-times today's weekday number, and the line reads `X left to <required>
+the slice of the week's target due by the end of today. The target is
+spread evenly over the week's workdays, Monday to Friday minus any day
+marked off with `mlm off` (rounded down to the minute), and `required`
+counts the workdays up to today. A day off adds nothing, and from the
+last workday on the whole target is due. With no day off, Monday
+through Thursday that is the target divided by 5 times today's weekday
+number. A 32h week with Friday off needs 8h, 16h, 24h and 32h by the
+end of Monday to Thursday. Monday through Thursday the line reads `X left to <required>
 by end of <Weekday>` or `X over <required> by end of <Weekday>`. From
 Friday on the whole target is due, and the line reads `X left to
 <target> target` or `X over <target> target`. Fulfillment (worked time
@@ -463,7 +471,7 @@ between 29 December and 3 January, so on 2025-12-30 `mlm week 5` is
 week 2026-05. With today in week 2026-37, `mlm week -1` shows week
 2026-36 (2026-08-31 - 2026-09-06). `-N` counts back across years and
 53-week years, so in week 2026-02 `-2` is `2025-52`. `-0` is not
-accepted, and there is no `+N`, so a future week takes its id. As with
+accepted, and `WEEK_ID` has no `+N`, so a future week takes its id. As with
 `status`, a token like `-1x` is a usage error with exit code 2.
 
 ```sh
@@ -670,6 +678,36 @@ Fulfillment:   37h 50m
 Target:        40h 00m
 ```
 
+### `mlm off [DATE] [-d/--date DATE]`
+
+Marks a weekday as a day off. The week's target is then spread over
+the remaining workdays, so on a short week the week line asks for the
+hours you actually work each day. A day off does not lower the
+target. Set that with `week target` as usual.
+
+`DATE` defaults to today. It takes `YYYY-MM-DD`, `-N` for N days ago,
+or `+N` for N days ahead, either as an argument or with `-d`/`--date`
+(not both). Only Monday to Friday can be marked.
+
+```sh
+$ mlm week target 32h
+Week 2026-51 target: 32h 00m
+$ mlm off +3
+Day off: Fri 2026-12-18
+$ mlm status
+Tue 2026-12-15
+
+Day total:     00h 00m
+Week 2026-51:  16h 00m left to 16h 00m by end of Tuesday (fulfillment 00h 00m / target 32h 00m)
+```
+
+`status` shows `(day off)` after the date in its header, and `mlm
+week` adds `day off` to that day's row. Time worked on a day off still
+counts. Marking a day in an earlier week shows the marker but changes
+no figures, because closed weeks and carry-in come from the target.
+Marking the same day twice is harmless. `mlm delete off [DATE]`
+removes a mark.
+
 ### `mlm export|ex notes|n [-d/--date DATE | -w/--week WEEK_ID | -m/--month MONTH]`
 
 Print a date's, a week's or a month's notes as plain text, one per
@@ -764,6 +802,18 @@ $ mlm delete punch
 2  end 13:00
 $ mlm delete punch 2
 deleted. to recreate: mlm stop 13:00
+```
+
+### `mlm delete|del off [DATE] [-d/--date DATE]`
+
+Unmarks a day off (see `off` above). It takes a date, not an `ID`, in
+the same forms as `off`, and defaults to today.
+
+```sh
+$ mlm delete off +3
+deleted. to recreate: mlm off 2026-12-18
+$ mlm delete off +3
+nothing to delete for 2026-12-18.
 ```
 
 ## Build (local dev)

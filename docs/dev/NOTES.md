@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 197
+- **Next entry**: 198
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: `days-off` (task plans), target `v0.7.0`
+- **Active changeset**: `days-off` (merged, final review), target `v0.7.0`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2780,6 +2780,24 @@ a `day off` entry for the new markers; the `(yesterday)` header test
 in the changeset plan was wrong (no such header suffix), T4 tests the
 day-off suffix against the splice suffix. No clock injection in the
 binary, so current-week cases are inline tests with a fixed `now`.
+
+### 197. days-off tasks merged; supersedes decision 17's ÷ 5
+
+T1 (`377e11d`), T2 (`59830c9`), T4 (`ac68394`) and T3 (`08470f6`)
+merged; 1238 tests, fmt and clippy clean after each. T3 report:
+`plans/reports/days-off-task-3-report.md` (two test-assertion
+deviations). T4 wrote its two CLI test files after the code, so they
+never ran red. Coverage-baseline conflicts on merge resolved by keeping
+the integration side; the gate re-ratchets on commit. The daily target
+is now `target ÷ workday count` (decision 17's `÷ 5` holds only with no
+day off), and `required` counts workdays up to today, full target from
+the last workday on. Merge-gate end-to-end check on a release build
+(today Tue 2026-12-15, 32h target): 12h 48m by end of Tuesday with no
+mark, 16h 00m with Friday off, 10h 40m with Monday and Friday off;
+`status -1` header `Mon 2026-12-14  (day off)`; `mlm week` rows carry
+`day off`; `off +4` (Saturday) exits 1 with the weekend cause; both
+date forms exit 2; `delete off` recreate line and `nothing to delete`.
+SPEC, README and AGENTS updated per the plan's §7.
 
 ## Open questions (still need answers)
 
