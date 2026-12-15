@@ -5,6 +5,7 @@ Changeset plan: `docs/dev/plans/days-off-plan.md` §6 T3. Spec: `docs/dev/specs/
 ## Read
 
 - `docs/dev/plans/days-off-plan.md`, `docs/dev/specs/2026-12-15-days-off.md` (both in full).
+- Shipped on `days-off` at realign: `src/storage.rs` (days-off functions, `StorageError`), `src/db.rs` (migration 2), `src/date.rs` (`resolve_day_off_date`, `Cause`, `Display`).
 - Sibling plans: `docs/dev/plans/days-off-task-1-storage.md` and `docs/dev/plans/days-off-task-2-date.md` (both in full). No T4 plan existed when this was written. T4 shares no file with T3.
 - `src/cli.rs` (1-345 in full, tests 800-925, 955-980, 1050-1065, 1222-1240), `src/main.rs` (all), `src/commands.rs` (150-440, tests 430-550, 1335-1360, 2395-2449), `src/lib.rs` (1-80, `exit_code`, `emit`), `src/date.rs` (1-260), `src/storage.rs` (300-330, 520-560).
 - `tests/delete_cli.rs` (1-125), `tests/week_read_errors.rs` (1-60), `tests/panic_fixes_cli.rs` (195-285), `tests/week_target_cli.rs` (138-190), `tests/export_notes_cli.rs` (535-600).
@@ -14,7 +15,7 @@ Changeset plan: `docs/dev/plans/days-off-plan.md` §6 T3. Spec: `docs/dev/specs/
 
 Owns exclusively:
 
-- `src/cli.rs` (new `DayOffArgs`, `Command::Off`, `DeleteTarget::Off`, help text, glossary entry, inline tests)
+- `src/cli.rs` (new `DayOffArgs`, `Command::Off`, `DeleteTarget::Off`, help text, glossary entries, inline tests)
 - `src/commands.rs` (`off`, `delete_off` and inline tests)
 - `src/main.rs` (two dispatch arms)
 - `tests/days_off_cli.rs` (new)
@@ -29,7 +30,7 @@ Must not touch:
 
 ## Dependencies
 
-T1 and T2 have task plans and will be merged before this worktree opens (changeset plan §5). T3 codes against merged code. The signatures below are copied from those plans. At worktree open, check each against the merged source and the T1 and T2 completion reports, and use the report's text where it deviates.
+T1 and T2 are merged into `days-off` (tip 59830c9). Every signature below was checked against the shipped source (`src/storage.rs` 553, 563, 574; `src/date.rs` 223; `src/db.rs` 71-83) and matches. No T1 or T2 completion reports exist.
 
 | Dependency | Pinned signature (source) | Stub today | Swap at integration |
 |---|---|---|---|
@@ -37,9 +38,9 @@ T1 and T2 have task plans and will be merged before this worktree opens (changes
 | T1 delete | `storage::delete_day_off(conn: &Connection, date: Date) -> Result<bool, StorageError>` | none | none |
 | T1 range read | `storage::days_off_in_range(conn: &Connection, from: Date, to: Date) -> Result<Vec<Date>, StorageError>`. Tests only. | none | none |
 | T1 table | `days_off ("date" TEXT NOT NULL PRIMARY KEY)`, schema version 2. `db::apply_migrations` creates it, so the in-memory test db has it. | none | none |
-| T2 parser | `date::resolve_day_off_date(s: &str, today: Date) -> Result<Date, DateWeekError>` (T2 plan, "Published interface"). Error `Display`: `invalid DATE "<input>": <cause>`. | none | none |
+| T2 parser | `date::resolve_day_off_date(s: &str, today: Date) -> Result<Date, DateWeekError>` (`src/date.rs:223`). Error `Display`: `invalid DATE "<input>": <cause>`. The shipped cause strings match groups D and E: `expected YYYY-MM-DD, -N or +N (N >= 1)` (`+0`, `+x`, `abc`, bare `1`), `not a real calendar date`, `date offset is out of range`, and `<date> is a <Weekday>; only Monday to Friday can be marked off`. | none | none |
 
-If the merged names differ from this table, only the call sites in step 3 and the test helpers change. Nothing else in this plan depends on them.
+`StorageError::Db(rusqlite::Error)` exists (`src/storage.rs:144`), as group E's storage-failure test assumes.
 
 ## Facts from the current code
 
@@ -153,7 +154,17 @@ Replace the `left to / over` entry body with (ASCII only, 6-space indent, keep `
       shown as `<target> target`.
 ```
 
-The existing `glossary_is_ascii_and_ends_cleanly` test still holds (the last entry is untouched). The T4 display markers (`(day off)`, `day off`) get no glossary entry here. The spec (§5) asks only for this entry. See Ambiguities.
+Add a `day off` entry directly after the `left to / over` entry and before `est. EOD`. It explains the two markers T4 prints (strings pinned in spec §3.5 and changeset plan C5) and the spreading rule (NOTES.md entry 196; `docs/dev/plans/reports/days-off-consistency.md` F1):
+
+```
+  day off
+      A weekday marked with `mlm off`. `mlm status` adds `  (day off)` to
+      the date's header, and `mlm week` adds `  day off` to the date's
+      row. A day off is left out when the week's target is spread over
+      workdays.
+```
+
+Placement keeps the existing tests valid. `glossary_has_the_note_line_entry_before_markers` (`src/cli.rs:648`) only needs `spans to next day` before `- <note>` before `[!], [i]`, and the new entry sits before all three. `glossary_is_ascii_and_ends_cleanly` (`src/cli.rs:966`) needs the glossary to end with `stopped.`, and the last entry stays `[!], [i]`. Neither test needs an edit. The entry is ASCII.
 
 ### 3. `src/commands.rs` handlers
 
@@ -441,12 +452,13 @@ No integration test is added for 141. `tests/panic_fixes_cli.rs` has the closed-
 - `delete_off_help_states_the_same_and_takes_no_id`: for `["delete","off","--help"]`, the flattened text contains `Monday to Friday`, `+N`, `--date`, `Defaults to today`, and does not contain `ID`.
 - `delete_help_names_off_and_says_it_takes_a_date`: `["delete","--help"]` lists `off` among the subcommands and contains `takes a date, not an ID` after flattening. The `delete` entry in `["--help"]` contains `unmark a day off`.
 - `top_level_help_lists_off`: `["--help"]` has a line starting `  off ` with the text `Mark a weekday (Monday to Friday) as a day off`. Use `contains` on `"\n  off  Mark a weekday (Monday to Friday) as a day off, today by default"`; adjust the column padding to what clap prints (clap pads command names to the longest, `delete` is longest at 6, so the line is `  off     Mark ...`). The implementer reads the real output once and pins it.
-- `status_and_week_help_glossary_names_the_full_target_case`: `["status","--help"]` and `["week","--help"]` contain `by end of <weekday>` and `<target> target` raw, contain `can name the full target` after flattening, and do not contain `one fifth`.
+- `status_and_week_help_glossary_names_the_full_target_case`: `["status","--help"]` and `["week","--help"]` contain `by end of <weekday>` and `<target> target` raw, contain `can name the full target` after flattening, and do not contain `one fifth`. Both also contain `\n  day off\n` raw and, flattened, `A day off is left out when the week's target is spread over workdays.`
 - `new_help_is_ascii`: `is_ascii()` on stdout of `off --help`, `delete off --help`, `delete --help` and `status --help`. This guards the constraint that `tests/ascii_sweep.rs` (untouched) does not exercise the new command.
 
 `src/cli.rs`:
 
 - `glossary_describes_the_workday_slice`: flatten `GLOSSARY` and assert it contains `spread over the week's workdays (Monday to Friday minus days off)`, `can name the full target` and not `one fifth`. The existing `glossary_is_ascii_and_ends_cleanly` keeps passing.
+- `glossary_has_a_day_off_entry_after_left_to_over`: the raw `GLOSSARY` has `\n  day off\n` after `\n  left to / over\n` and before `\n  est. EOD\n`. It contains the raw strings `` `  (day off)` `` and `` `  day off` `` (double space kept). The flattened text contains `A day off is left out when the week's target is spread over workdays.`
 
 ### I. No alias, existing cli arg tests extended (changeset T3 alias and `cli.rs` bullets)
 
@@ -494,7 +506,6 @@ Commit: `feat: off and delete off commands`. User-visible, so `feat:` (AGENTS.md
 - **Today default through the parser.** With no date and a weekend today, the error echoes the resolved date as the input (`invalid DATE "2026-02-14": ...`). The spec gives no text for an absent input, and this keeps one error path. Tests do not depend on the run day for this (they use a fixed clock in unit tests).
 - **`delete off 1` is a date error.** `delete off` has no ID, so a bare `1` hits the days-off shape error (`expected YYYY-MM-DD, -N or +N (N >= 1)`), exit 1.
 - **Top-level help column padding** for the new `off` line depends on clap's layout. The implementer pins the real text when writing that test.
-- **Glossary markers.** The `left to / over` entry is updated as the spec asks. The T4 markers (`(day off)` header suffix, `day off` row marker) get no glossary entry, because the spec's §5 names none and `src/cli.rs` is T3's file while the marker strings are T4's contract C5. If the coordinator wants an entry, it belongs to T3's file and needs C5's exact strings (`  (day off)` and `  day off`). A follow-up entry would also need the existing glossary tests extended.
+- **Glossary markers.** The `left to / over` entry is updated as the spec asks, and a `day off` entry explains the T4 markers (coordinator decision, NOTES.md entry 196, consistency review F1). The entry quotes the marker strings from spec §3.5 and C5. If T4 changes them, this entry changes with them.
 - **SPEC.md §3.9 wording.** SPEC.md (around 644-646) states what `delete note --help` and `delete punch --help` list for `ID`. This task does not change that text. The coordinator's §3.9 update adds `delete off`.
-- **Dependence on T1/T2 names.** Copied from their plans, not merged code. See the Dependencies table.
 - **Disagreement with the changeset plan or spec:** none. One reading to note. The changeset plan §6 T3 says both forms given is a usage error "as for `delete note`". `delete note` has no such conflict (one date field), so this task introduces the conflict rule rather than reusing one.

@@ -7,7 +7,7 @@ Changeset plan: `docs/dev/plans/days-off-plan.md` §6 T4. Spec: `docs/dev/specs/
 - `docs/dev/plans/days-off-plan.md`, `docs/dev/specs/2026-12-15-days-off.md`, `AGENTS.md`, `clippy.toml` (cognitive-complexity-threshold 15), `.githooks/pre-commit` (fmt, clippy complexity, coverage ratchet).
 - `src/week.rs` (all), `src/history.rs` (all), `src/carry_scan.rs` (all), `src/render.rs` 1-330 plus the test fixtures, `src/status.rs` 1-700 plus the resolve tests it names, `src/week_view.rs` 1-420 plus the fixtures at 1115-1170, `src/storage.rs` 385-416 and 520-545, `src/db.rs` 20-60 and 300-330.
 - `tests/week_read_errors.rs` (model for the read-error file), `tests/delete_cli.rs` 1-60 (real-clock helpers), `tests/week_target_cli.rs` 66-100, `tests/status_cli.rs` 1-80, `tests/e6_db_failure.rs` 1-60, `Cargo.toml`.
-- Sibling task plans: none exist yet (`ls docs/dev/plans | grep days` shows only the changeset plan). T1's storage name is therefore assumed, see the dependencies table.
+- Shipped T1 code on `days-off` (`src/storage.rs`, `src/db.rs`). The names below are read from it, not assumed.
 
 ## 1. Scope
 
@@ -31,12 +31,12 @@ No `lib.rs` change (no new module). No docs (coordinator, changeset plan §7).
 
 | Dependency | State | What T4 uses | Test against today | Swap at integration |
 |---|---|---|---|---|
-| T1 table `days_off(date TEXT PRIMARY KEY)`, schema v2 (C1) | merged before T4 opens | raw SQL `INSERT INTO days_off (date) VALUES ('2026-02-13')` in tests, `DROP TABLE days_off` in failure tests | n/a, real code | none |
-| T1 ranged read (C2) | merged before T4 opens | assumed `storage::days_off_in_range(conn: &Connection, from: Date, to: Date) -> Result<Vec<Date>, StorageError>`, inclusive, ascending, modelled on `punches_in_range` (`src/storage.rs:390`) | n/a | If T1's completion report names it differently, change the one call in `load_history` (section 4.2). Nothing else in T4 names it |
-| T1 insert/delete (C2) | merged | not used. Tests seed by raw SQL so T4 does not lean on T1's insert name | | |
+| T1 table `days_off("date" TEXT NOT NULL PRIMARY KEY)`, schema v2 (`MIGRATION_0002_DAYS_OFF`, `db.rs:71`) | merged | raw SQL `INSERT INTO days_off (date) VALUES ('2026-02-13')` in tests (unquoted `date` is valid in SQLite), `DROP TABLE days_off` in failure tests | n/a, real code | none |
+| T1 ranged read (C2) | merged | `storage::days_off_in_range(conn: &Connection, from: Date, to: Date) -> Result<Vec<Date>, StorageError>` (`src/storage.rs:574`), inclusive, ascending, empty for `from > to`, `CorruptRow { column: "date" }` for a bad stored value. Name and signature match the plan | n/a | none |
+| T1 insert/delete (C2) | merged | not used (`insert_day_off`, `delete_day_off` exist at `storage.rs:553` and `:563`). Tests seed by raw SQL | | |
 | T2, T3 | not required | none | | |
 
-Assumption to verify first at implementation: `grep -n "days_off" src/storage.rs src/db.rs` in the T4 worktree. If the column is not `date`, fix the raw-SQL seeds (one helper per test file).
+Verified against shipped T1: the column is `date`, the schema version is 2, and a dropped table makes `days_off_in_range` return `StorageError::Db`, whose display is `database error: ...` (`storage.rs:171`), so the `contains("database error")` assertion holds. `earliest_data_date` ignores days off (`storage.rs:507`, pinned by a T1 test).
 
 ## 3. Facts gathered (current code)
 
@@ -480,9 +480,9 @@ Complexity: no new function exceeds roughly 4 branches. `resolve` in `status.rs`
 
 ## 8. Risks, ambiguities, disagreements
 
-- A1 (disagreement with the changeset plan, T4 acceptance "Test with `(yesterday)` plus day off"): `status` has no `(yesterday)` header suffix. `(yesterday)` appears only in lookback warnings and anomaly lines (`lookback.rs:146`). The only header suffix is the splice suffix, so tests combine the day-off suffix with that one. Record in the completion report. The row-marker order test with `(incl. ongoing)` stays valid (`is_ongoing`).
-- A2 (T1 name): the ranged read is assumed to be `storage::days_off_in_range(conn, from, to) -> Result<Vec<Date>, StorageError>`. The changeset plan deliberately leaves names to T1's plan, which did not exist when this plan was written. One call site depends on it.
-- A3 (CLI test clock): the binary has no clock injection, so current-week `required` and `est. EOD` cannot be pinned by fixed dates in `tests/`. The changeset plan lists those under `tests/days_off_status_cli.rs`. This plan covers them inline (exact figures, fixed `now`) and in the CLI file only through weekday-independent forms (five days off). This is a coverage difference from the changeset plan's wording, not a behavior change.
+- A1: `status` has no `(yesterday)` header suffix. `(yesterday)` appears only in lookback warnings and anomaly lines (`lookback.rs:146`). The only header suffix is the splice suffix, so the header test combines the day-off suffix with the splice suffix, as the changeset plan now says. The row-marker order test with `(incl. ongoing)` stays valid (`is_ongoing`).
+- A2 (T1 name): resolved. T1 shipped `storage::days_off_in_range(conn, from, to) -> Result<Vec<Date>, StorageError>` as planned. One call site depends on it.
+- A3 (CLI test clock): the binary has no clock injection, so current-week `required` and `est. EOD` cannot be pinned by fixed dates in `tests/`. The changeset plan lists those under `tests/days_off_status_cli.rs`. This plan covers them inline (exact figures, fixed `now`), as the changeset plan now says, and in the CLI file only through weekday-independent forms (five days off).
 - A4 (threading `workdays`): the changeset plan allows an added argument. This plan adds `Workdays` (a `Copy` bit set, `week.rs`) to `required_minutes`, `required_and_gap`, `week_headline` and `status_week_line`, and one `workdays` argument to `today_eod`. Callers derive it from `History::workdays(week)`. `render.rs` test churn is avoided by shadowing wrappers in the test module. If a reviewer dislikes shadowing, the alternative is editing 49 call sites to pass `Workdays::FULL`.
 - R1 (status week line for a past date in the current week): `status` of Monday while today is Thursday builds the week line from `history.accounting(target_week)` with `today`, as before. The workday set comes from `target_week`, which is today's week whenever the Current wording applies, so the figure is correct. For any other `target_week` the headline is the closed form and ignores `workdays`.
 - R2 (padded read range): `days_off` also holds marks on the padding days outside the walk. Only `workdays(week)` and `is_day_off(date)` read it, and both look at specific dates, so extras are harmless. If T1's read rejects a range whose `from` is before year 1 or similar, `read_range` already falls back to `start`/`end` (`history.rs:119`).
