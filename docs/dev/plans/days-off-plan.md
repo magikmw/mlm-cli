@@ -69,7 +69,7 @@ T1 ──> T4 required engine + loader + display
 - T1 and T2 start in parallel. They share no file.
 - T3 starts when T1 and T2 merge. T4 starts when T1 merges and runs parallel to T2 and T3.
 - Critical path: T1 then T4 (T4 is the largest task). T3 hangs off T1 and T2 and is shorter.
-- Batches: T1 and T2 first; T3 and T4 together once both merge. T4 does not start before T1 merges.
+- Batches: T1 and T2 first; T3 and T4 together once both merge. T4 needs only T1, but waits for the batch so one merge round serves both.
 - Merge order: T1, T2, then T3 and T4 in either order. They share no file.
 - No task owns an end-to-end `off` then `status`/`mlm week` test, since it needs T3 and T4 together. The coordinator runs that check by hand at the merge gate after both merge; phases 13 and 14 exercise it again.
 
@@ -149,7 +149,7 @@ Owns exclusively:
 - `src/status.rs`
 - `src/week_view.rs`
 - `src/carry_scan.rs` (its inline tests build the loader's history by struct literal)
-- `tests/days_off_status_cli.rs` (new; `status` and `mlm week` display, `required`, `est. EOD`, mid-week `week target`)
+- `tests/days_off_status_cli.rs` (new; `status` and `mlm week` display on fixed dates. Current-week `required`, `est. EOD` and mid-week `week target` are inline tests at a fixed `now`, since the binary has no clock injection)
 - `tests/days_off_read_errors.rs` (new; failing days-off read for `status` and for `mlm week`, modelled on `tests/week_read_errors.rs`)
 
 Acceptance:
@@ -162,7 +162,7 @@ Acceptance:
 - `est. EOD` on a day off with an open stint follows the same formula and prints `done for today` when the gap is already met.
 - The loader makes one more ranged read over its own range. `status` for a past or current date, and `mlm week WEEK_ID` for a past, current or future week, shows the right marks. Only the current week's marks change `required`. Closed weeks' carry-in, `owed` and the carry marker data are identical with and without marks, tested on a seeded week with a past day off.
 - A future day off appears in `mlm week` for its week and does not appear in `status` (which refuses future dates).
-- Header: `status` for a day off appends `  (day off)` after other suffixes. Test with `(yesterday)` plus day off, and with the splice suffix if one applies. Row: `mlm week` appends `  day off` after the duration and `(incl. ongoing)`, before any `[!]` or `[i]` marker. Test a day-off row alone, with an ongoing stint, and with an anomaly marker.
+- Header: `status` for a day off appends `  (day off)` after other suffixes. Test it with the splice suffix (`status` has no other header suffix). Row: `mlm week` appends `  day off` after the duration and `(incl. ongoing)`, before any `[!]` or `[i]` marker. Test a day-off row alone, with an ongoing stint, and with an anomaly marker.
 - Failure paths: a dropped days-off table makes `status` and `mlm week` exit 1 with the existing error line, and a storage-level test for the loader's own failure sits inline in `history.rs`, as for the other reads.
 - `mid-week week target`: set a target after marking a day off, assert `required` uses the new target over the remaining workdays.
 - Existing tests whose expected output changes: none expected, since no-day-off output is unchanged. The task plan names any inline test that builds the accounting by struct literal or calls the old daily-target and required functions, and updates each in place. This includes the literals in `render.rs` and `status.rs` and the daily-target unit tests in `week.rs`. The reason is signature or field change, not behavior change.
