@@ -1,6 +1,7 @@
 //! Calendar dates (`DATE`), ISO week ids (`WEEK_ID`) and calendar months
 //! (`MONTH`), each with a `-N` relative form: parsing, validation,
-//! formatting, week iteration and a month's first and last day.
+//! formatting, week iteration, a month's first and last day and the
+//! days-off `DATE` form.
 //!
 //! Spec basis: SPEC.md §1.3 (a week is an ISO year + ISO week tuple),
 //! §2.3 (`week_targets.week_id` storage form), §3.5 (`DATE` argument),
@@ -47,6 +48,12 @@ pub enum Cause {
     /// A resolved `DATE` is later than today's local calendar date.
     /// Only ever paired with `ArgKind::Date` (SPEC §3.4a, §6.1).
     Future,
+    /// A days-off `DATE` that matches none of `YYYY-MM-DD`, `-N`, `+N`
+    /// (`+0` and `+x` included). Only paired with `ArgKind::Date`.
+    DayOffShape,
+    /// A days-off `DATE` that resolves to a Saturday or Sunday. Carries
+    /// the resolved date for the message.
+    Weekend { date: Date },
 }
 
 /// A §6.1 hard error originating at the input edge.
@@ -93,6 +100,13 @@ impl std::fmt::Display for DateWeekError {
             (ArgKind::WeekId, Cause::OffsetOutOfRange) => write!(f, "week offset is out of range"),
             (ArgKind::Month, Cause::OffsetOutOfRange) => write!(f, "month offset is out of range"),
             (_, Cause::OutOfRange) => write!(f, "week number must be 1 or greater"),
+            (_, Cause::DayOffShape) => write!(f, "expected YYYY-MM-DD, -N or +N (N >= 1)"),
+            (_, Cause::Weekend { date }) => write!(
+                f,
+                "{} is a {}; only Monday to Friday can be marked off",
+                format_date(*date),
+                format_weekday_full(*date)
+            ),
             (_, Cause::NoSuchCalendarDate) => write!(f, "not a real calendar date"),
             (
                 _,
@@ -200,6 +214,53 @@ pub fn resolve_future_checked_date(s: &str, today: Date) -> Result<Date, DateWee
         return Err(DateWeekError::new(ArgKind::Date, s, Cause::Future));
     }
     Ok(date)
+}
+
+/// `DATE` for `off` and `delete off` (days-off spec §3.1). Takes the
+/// `resolve_date` forms plus `+N` (N days after `today`, `+` and one or
+/// more ASCII digits, N >= 1, leading zeros tolerated). Future dates are
+/// allowed. A Saturday or Sunday is an error.
+pub fn resolve_day_off_date(s: &str, today: Date) -> Result<Date, DateWeekError> {
+    let date = match signed_digits(s, '+') {
+        Some(digits) => resolve_plus_offset(digits, s, today)?,
+        None => match resolve_date(s, today) {
+            Ok(date) => date,
+            Err(e) if e.cause == Cause::Shape => {
+                return Err(DateWeekError::new(ArgKind::Date, s, Cause::DayOffShape));
+            }
+            Err(e) => return Err(e),
+        },
+    };
+    if matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) {
+        return Err(DateWeekError::new(
+            ArgKind::Date,
+            s,
+            Cause::Weekend { date },
+        ));
+    }
+    Ok(date)
+}
+
+/// `today` plus N days for a `+N` digit run. `0` is a shape error. A run
+/// too large for a u64, or a date past jiff's range, is out of range.
+fn resolve_plus_offset(digits: &str, s: &str, today: Date) -> Result<Date, DateWeekError> {
+    let Ok(n) = digits.parse::<u64>() else {
+        return Err(DateWeekError::new(ArgKind::Date, s, Cause::OutOfRange));
+    };
+    if n == 0 {
+        return Err(DateWeekError::new(ArgKind::Date, s, Cause::DayOffShape));
+    }
+    match add_days(today, n) {
+        Some(date) => Ok(date),
+        None => Err(DateWeekError::new(ArgKind::Date, s, Cause::OutOfRange)),
+    }
+}
+
+/// `today` plus `n` days, or `None` past jiff's range.
+fn add_days(today: Date, n: u64) -> Option<Date> {
+    let days = i64::try_from(n).ok()?;
+    let span = Span::new().try_days(days).ok()?;
+    today.checked_add(span).ok()
 }
 
 /// Canonical storage/display form: `YYYY-MM-DD`.
@@ -1707,6 +1768,286 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(msg.contains("future"), "{msg}");
+    }
+
+    // --- resolve_day_off_date ------------------------------------------------
+
+    /// A Monday: 2026-02-09.
+    fn mon() -> Date {
+        civil::date(2026, 2, 9)
+    }
+
+    fn off(input: &str, today: Date) -> Result<Date, DateWeekError> {
+        resolve_day_off_date(input, today)
+    }
+
+    #[test]
+    fn day_off_plus_n_resolves_to_today_plus_n() {
+        assert_eq!(off("+1", mon()), Ok(d(2026, 2, 10)));
+        assert_eq!(off("+01", mon()), off("+1", mon()));
+        assert_eq!(off("+10", mon()), Ok(d(2026, 2, 19)));
+        assert_eq!(off("+4", mon()), Ok(d(2026, 2, 13)));
+    }
+
+    #[test]
+    fn day_off_plus_zero_and_malformed_plus_are_shape() {
+        for input in [
+            "+0",
+            "+00",
+            "+",
+            "+x",
+            "+1x",
+            "++1",
+            "+ 1",
+            "abc",
+            "",
+            "-0",
+            "-00",
+            "2026-2-12",
+            "+2026-02-12",
+        ] {
+            assert_eq!(off(input, mon()), Err(date_err(input, Cause::DayOffShape)));
+        }
+    }
+
+    #[test]
+    fn day_off_plus_overflow_is_out_of_range() {
+        for input in [
+            "+999999999999999999999999",
+            "+99999999999999",
+            "+18446744073709551615",
+            "+9223372036854775807",
+        ] {
+            assert_eq!(off(input, mon()), Err(date_err(input, Cause::OutOfRange)));
+        }
+    }
+
+    #[test]
+    fn day_off_plus_crosses_month_year_and_iso_week_53() {
+        let thu = d(2026, 2, 26);
+        assert_eq!(off("+1", thu), Ok(d(2026, 2, 27)));
+        assert_eq!(off("+4", thu), Ok(d(2026, 3, 2)));
+        let ye = d(2026, 12, 31);
+        assert_eq!(off("+1", ye), Ok(d(2027, 1, 1)));
+        assert_eq!(off("+4", ye), Ok(d(2027, 1, 4)));
+        let fri = d(2026, 12, 25);
+        assert_eq!(off("+3", fri), Ok(d(2026, 12, 28)));
+        assert_eq!(off("+7", fri), Ok(d(2027, 1, 1)));
+    }
+
+    #[test]
+    fn day_off_minus_n_and_absolute_dates_still_work() {
+        let today = d(2026, 2, 12);
+        assert_eq!(off("-1", today), Ok(d(2026, 2, 11)));
+        assert_eq!(off("-01", today), Ok(d(2026, 2, 11)));
+        assert_eq!(off("-7", today), Ok(d(2026, 2, 5)));
+        assert_eq!(off("2026-02-11", today), Ok(d(2026, 2, 11)));
+        assert_eq!(
+            off("-374782", today),
+            Err(date_err("-374782", Cause::OutOfRange))
+        );
+        assert_eq!(
+            off("2026-02-30", today),
+            Err(date_err("2026-02-30", Cause::NoSuchCalendarDate))
+        );
+    }
+
+    #[test]
+    fn day_off_weekend_is_rejected_for_every_form() {
+        let today = d(2026, 2, 12);
+        for (input, date) in [
+            ("+2", d(2026, 2, 14)),
+            ("+3", d(2026, 2, 15)),
+            ("-5", d(2026, 2, 7)),
+            ("-4", d(2026, 2, 8)),
+            ("2026-02-14", d(2026, 2, 14)),
+            ("2026-02-15", d(2026, 2, 15)),
+        ] {
+            assert_eq!(
+                off(input, today),
+                Err(date_err(input, Cause::Weekend { date }))
+            );
+        }
+        let sat = d(2026, 2, 14);
+        assert_eq!(off("-1", sat), Ok(d(2026, 2, 13)));
+        assert_eq!(
+            off("2026-02-14", sat),
+            Err(date_err("2026-02-14", Cause::Weekend { date: sat }))
+        );
+    }
+
+    #[test]
+    fn day_off_errors_echo_the_raw_input() {
+        let today = d(2026, 2, 12);
+        for input in [
+            "+0",
+            "+x",
+            "+2",
+            "+02",
+            "-5",
+            "2026-02-14",
+            "+99999999999999",
+        ] {
+            let err = off(input, today).unwrap_err();
+            assert_eq!(err.arg, ArgKind::Date);
+            assert_eq!(err.input, input);
+            assert!(
+                err.to_string()
+                    .starts_with(&format!("invalid DATE \"{input}\": "))
+            );
+        }
+    }
+
+    #[test]
+    fn day_off_other_parsers_still_reject_plus() {
+        let today = d(2026, 2, 12);
+        assert_eq!(
+            resolve_future_checked_date("+1", today),
+            Err(date_err("+1", Cause::Shape))
+        );
+        assert_eq!(parse_date("+1"), Err(date_err("+1", Cause::Shape)));
+        assert_eq!(
+            resolve_date("+1", today).unwrap_err().to_string(),
+            "invalid DATE \"+1\": expected YYYY-MM-DD or -N (N >= 1)"
+        );
+    }
+
+    #[test]
+    fn day_off_error_messages_match_the_spec() {
+        let today = d(2026, 2, 12);
+        let msg = |s: &str| off(s, today).unwrap_err().to_string();
+        assert_eq!(
+            msg("+0"),
+            "invalid DATE \"+0\": expected YYYY-MM-DD, -N or +N (N >= 1)"
+        );
+        assert_eq!(
+            msg("+x"),
+            "invalid DATE \"+x\": expected YYYY-MM-DD, -N or +N (N >= 1)"
+        );
+        assert_eq!(
+            msg("+2"),
+            "invalid DATE \"+2\": 2026-02-14 is a Saturday; only Monday to Friday can be marked off"
+        );
+        assert_eq!(
+            msg("2026-02-15"),
+            "invalid DATE \"2026-02-15\": 2026-02-15 is a Sunday; only Monday to Friday can be marked off"
+        );
+        assert_eq!(
+            msg("+99999999999999"),
+            "invalid DATE \"+99999999999999\": date offset is out of range"
+        );
+    }
+
+    #[test]
+    fn day_off_causes_clone_and_debug() {
+        let weekend = Cause::Weekend { date: mon() };
+        assert_eq!(weekend.clone(), weekend);
+        assert_eq!(Cause::DayOffShape.clone(), Cause::DayOffShape);
+        assert!(format!("{weekend:?}").contains("Weekend"));
+        assert_eq!(format!("{:?}", Cause::DayOffShape), "DayOffShape");
+    }
+
+    /// A sink that fails its `n`th write.
+    struct FailAt {
+        left: usize,
+    }
+
+    impl std::fmt::Write for FailAt {
+        fn write_str(&mut self, _: &str) -> std::fmt::Result {
+            if self.left == 0 {
+                return Err(std::fmt::Error);
+            }
+            self.left -= 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn date_week_error_display_propagates_write_failures() {
+        use std::fmt::Write;
+        let cases = [
+            date_err("abc", Cause::Shape),
+            week_err("abc", Cause::Shape),
+            DateWeekError::new(ArgKind::Month, "abc", Cause::Shape),
+            date_err("+1", Cause::Shape),
+            week_err("+1", Cause::Shape),
+            DateWeekError::new(ArgKind::Month, "+1", Cause::Shape),
+        ];
+        for err in &cases {
+            let mut fails = 0;
+            for left in 0..8 {
+                if write!(FailAt { left }, "{err}").is_err() {
+                    fails += 1;
+                }
+            }
+            assert!(fails >= 2);
+        }
+    }
+
+    #[test]
+    fn add_days_stops_at_jiffs_range() {
+        let last = d(9999, 12, 31);
+        assert_eq!(add_days(mon(), 1), Some(d(2026, 2, 10)));
+        assert_eq!(add_days(d(9999, 12, 30), 1), Some(last));
+        assert_eq!(add_days(last, 1), None);
+        assert_eq!(add_days(mon(), u64::MAX), None);
+    }
+
+    #[test]
+    fn day_off_leading_zeros_match_the_plain_offset() {
+        assert_eq!(off("+001", mon()), off("+1", mon()));
+        assert_eq!(off("+0010", mon()), off("+10", mon()));
+        assert_eq!(off("-001", d(2026, 2, 12)), off("-1", d(2026, 2, 12)));
+    }
+
+    #[test]
+    fn day_off_rejects_whitespace_and_non_ascii_digits() {
+        for input in [" +1", "+1 ", "+1\n", "\t+1", "+\u{0661}", "+\u{ff11}"] {
+            assert_eq!(off(input, mon()), Err(date_err(input, Cause::DayOffShape)));
+        }
+    }
+
+    #[test]
+    fn day_off_weekend_check_follows_the_resolved_date() {
+        let sun = d(2026, 2, 15);
+        assert_eq!(off("+1", sun), Ok(d(2026, 2, 16)));
+        assert_eq!(off("-2", sun), Ok(d(2026, 2, 13)));
+        assert_eq!(
+            off("-1", sun),
+            Err(date_err(
+                "-1",
+                Cause::Weekend {
+                    date: d(2026, 2, 14)
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn day_off_minus_n_crosses_the_year_boundary() {
+        let mon = d(2027, 1, 4);
+        assert_eq!(off("-3", mon), Ok(d(2027, 1, 1)));
+        assert_eq!(
+            off("-1", mon),
+            Err(date_err(
+                "-1",
+                Cause::Weekend {
+                    date: d(2027, 1, 3)
+                }
+            ))
+        );
+        assert_eq!(off("-4", mon), Ok(d(2026, 12, 31)));
+    }
+
+    #[test]
+    fn day_off_future_dates_are_allowed() {
+        let today = mon();
+        let soon = off("+3", today).unwrap();
+        assert_eq!(soon, d(2026, 2, 12));
+        assert!(soon > today);
+        let far = off("2030-01-01", today).unwrap();
+        assert_eq!(far.weekday(), Weekday::Tuesday);
+        assert!(far > today);
     }
 
     // --- year cap: WEEK_ID and MONTH stop at 9998 ---------------------------
