@@ -398,6 +398,19 @@ fn off_help_states_the_weekday_rule_plus_n_date_flag_and_default() {
 }
 
 #[test]
+fn off_help_says_the_week_target_is_unchanged() {
+    let (_dir, db) = fresh();
+    let s = flat(&ok_stdout(&db, &["off", "--help"]));
+    assert!(
+        s.contains(
+            "A day off does not change the week's target, which is spread over the \
+             remaining workdays. To lower the target, use `mlm week target`."
+        ),
+        "{s}"
+    );
+}
+
+#[test]
 fn delete_off_help_states_the_same_and_takes_no_id_argument() {
     let (_dir, db) = fresh();
     let s = flat(&ok_stdout(&db, &["delete", "off", "--help"]));
