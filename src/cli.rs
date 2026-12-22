@@ -97,6 +97,9 @@ pub enum Command {
     Note(NoteArgs),
 
     /// Mark a weekday (Monday to Friday) as a day off, today by default.
+    ///
+    /// A day off does not change the week's target, which is spread over
+    /// the remaining workdays. To lower the target, use `mlm week target`.
     Off(DayOffArgs),
 
     /// Delete a punch or note by its ephemeral, per-listing position for a
