@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 200
+- **Next entry**: 201
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: `days-off` (triage done, fresh-eyes check undecided, awaiting user approval for `main`), target `v0.7.0`
+- **Active changeset**: `days-off` (all phases done up to release), target `v0.7.0`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2823,6 +2823,20 @@ design for now; `+N` for weeks and months stays on the README's planned
 list. One fix: the `mlm week` row marker is now ` (day off)`, matching
 `(incl. ongoing)` (`54d5c98`, merged in `41949d4`, 1238 tests green).
 The `status` header suffix is unchanged.
+
+### 200. days-off fresh-eyes check
+
+Phase 14 ran with a general-purpose agent that wrote the full `bwrap`
+command itself, so auto mode reviewed what ran. `cd-fresh-eyes` fails
+under auto mode because its hook rewrites the command after the review
+and then rejects the rewritten form when it is sent again. The hook
+repair is open and waits until after the release.
+
+13 findings (`plans/reports/days-off-fresh-eyes-2.md`), no wrong figure
+and no crash. The user approved three wording fixes (1, 11, 12): `off
+--help` says the week's target does not change, README lists `off`
+among the commands without an alias and among those that print. The
+rest stay as they are. The user approved the merge into local `main`.
 
 ## Open questions (still need answers)
 
