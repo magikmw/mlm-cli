@@ -133,15 +133,15 @@ fn past_week_shows_its_marks() {
     let expected = GOLDEN_2026_02
         .replace(
             "Thu 2026-01-08   00h 00m",
-            "Thu 2026-01-08   00h 00m  day off",
+            "Thu 2026-01-08   00h 00m (day off)",
         )
         .replace(
             "Fri 2026-01-09   00h 00m",
-            "Fri 2026-01-09   00h 00m  day off",
+            "Fri 2026-01-09   00h 00m (day off)",
         );
     assert_eq!(out, expected);
-    assert!(out.contains("  Thu 2026-01-08   00h 00m  day off\n"));
-    assert!(out.contains("  Fri 2026-01-09   00h 00m  day off\n"));
+    assert!(out.contains("  Thu 2026-01-08   00h 00m (day off)\n"));
+    assert!(out.contains("  Fri 2026-01-09   00h 00m (day off)\n"));
     assert!(out.contains("Total behind: 28h 30m"));
 }
 
@@ -152,7 +152,7 @@ fn a_past_day_off_changes_no_week_figure() {
         let before = ok_stdout(&path, &["week", week]);
         mark_off(&path, "2026-01-07");
         let after = ok_stdout(&path, &["week", week]);
-        assert_eq!(after.replace("  day off", ""), before, "week {week}");
+        assert_eq!(after.replace(" (day off)", ""), before, "week {week}");
     }
 }
 
@@ -181,7 +181,7 @@ fn day_off_row_keeps_the_anomaly_marker_last() {
     let out = ok_stdout(&path, &["week", "2026-02"]);
     assert!(
         out.lines()
-            .any(|l| l == "  Fri 2026-01-09   00h 00m  day off  [!]"),
+            .any(|l| l == "  Fri 2026-01-09   00h 00m (day off)  [!]"),
         "{out}"
     );
     assert!(
@@ -197,7 +197,7 @@ fn future_week_shows_its_marks() {
     let out = ok_stdout(&path, &["week", "2099-01"]);
     assert!(
         out.lines()
-            .any(|l| l == "  Fri 2099-01-02   00h 00m  day off"),
+            .any(|l| l == "  Fri 2099-01-02   00h 00m (day off)"),
         "{out}"
     );
 }

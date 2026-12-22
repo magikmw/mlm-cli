@@ -131,7 +131,7 @@ pub use crate::lookback::{LookbackFinding, LookbackKind};
 pub const DAY_OFF_HEADER_SUFFIX: &str = "  (day off)";
 
 /// Appended to a `mlm week` row whose date is a day off.
-pub const DAY_OFF_ROW_MARKER: &str = "  day off";
+pub const DAY_OFF_ROW_MARKER: &str = " (day off)";
 
 /// The exact, unparameterized §7.2 footer line. The caller decides
 /// whether to append it (at least one row has `[!]`) and where (after
@@ -962,6 +962,6 @@ mod tests {
         assert!(DAY_OFF_HEADER_SUFFIX.is_ascii());
         assert!(DAY_OFF_ROW_MARKER.is_ascii());
         assert_eq!(DAY_OFF_HEADER_SUFFIX, "  (day off)");
-        assert_eq!(DAY_OFF_ROW_MARKER, "  day off");
+        assert_eq!(DAY_OFF_ROW_MARKER, " (day off)");
     }
 }
