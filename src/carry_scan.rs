@@ -77,6 +77,7 @@ mod tests {
     use crate::test_support::ts;
     use crate::week::WeekLedger;
     use jiff::civil;
+    use std::collections::BTreeSet;
 
     fn d(y: i32, m: u32, day: u32) -> Date {
         Date::new(y as i16, m as i8, day as i8).expect("test fixture is a real date")
@@ -97,6 +98,7 @@ mod tests {
             buckets: PunchBuckets::from_punches(punches),
             earliest_date: earliest,
             live_minutes: 0,
+            days_off: BTreeSet::new(),
         }
     }
 
@@ -144,6 +146,17 @@ mod tests {
     #[test]
     fn anomaly_far_in_past_raises_marker() {
         assert_eq!(scan(&e7(d(2026, 1, 6)), wk(2026, 7)), one(1, 2026, 2));
+    }
+
+    #[test]
+    fn days_off_do_not_change_the_marker() {
+        let punches = e7(d(2026, 1, 6));
+        let mut h = history_of(&punches, Some(d(2026, 1, 6)));
+        h.days_off = BTreeSet::from([d(2026, 1, 6), d(2026, 1, 7)]);
+        assert_eq!(
+            carry_marker(&h, wk(2026, 7), today(), now(), &TimeZone::UTC),
+            one(1, 2026, 2)
+        );
     }
 
     #[test]

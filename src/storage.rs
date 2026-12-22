@@ -1,9 +1,9 @@
 //! Punch and note storage (SPEC.md §2.1, §2.3, §6.1).
 //!
 //! Owns the `Punch`/`PunchKind`/`Note` types and every read/write over
-//! the `punches`/`notes` tables. Every local-to-UTC conversion takes the
-//! time zone as an explicit parameter — there is no ambient zone and no
-//! hidden clock read anywhere in this module.
+//! the `punches`/`notes`/`days_off` tables. Every local-to-UTC conversion
+//! takes the time zone as an explicit parameter — there is no ambient
+//! zone and no hidden clock read anywhere in this module.
 
 use std::fmt;
 
@@ -546,6 +546,44 @@ pub fn week_targets_in_range(
         out.push((week, clamp_target(minutes)));
     }
     Ok(out)
+}
+
+/// Mark `date` as a day off. Marking a date that is already off succeeds
+/// and changes nothing.
+pub fn insert_day_off(conn: &Connection, date: Date) -> Result<(), StorageError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO days_off (\"date\") VALUES (?1)",
+        (fmt_date(date),),
+    )?;
+    Ok(())
+}
+
+/// Unmark `date`. `true` when a row existed, `false` when the date was
+/// not marked. Only that date's row is touched.
+pub fn delete_day_off(conn: &Connection, date: Date) -> Result<bool, StorageError> {
+    let removed = conn.execute(
+        "DELETE FROM days_off WHERE \"date\" = ?1",
+        (fmt_date(date),),
+    )?;
+    Ok(removed > 0)
+}
+
+/// Days off in `[from, to]` inclusive, ascending. Empty `Vec` for a range
+/// with no rows, or when `from > to`. A stored value that is not a valid
+/// date is a `CorruptRow` on column `date`.
+pub fn days_off_in_range(
+    conn: &Connection,
+    from: Date,
+    to: Date,
+) -> Result<Vec<Date>, StorageError> {
+    let mut stmt = conn.prepare(
+        "SELECT \"date\" FROM days_off \
+         WHERE \"date\" BETWEEN ?1 AND ?2 ORDER BY \"date\" ASC",
+    )?;
+    let bounds = (fmt_date(from), fmt_date(to));
+    let rows = stmt.query_map(bounds, |row| row.get::<_, String>(0))?;
+    let raw = rows.collect::<Result<Vec<_>, _>>()?;
+    raw.iter().map(|s| parse_date(s, "date")).collect()
 }
 
 #[cfg(test)]
@@ -2005,5 +2043,149 @@ mod tests {
         let err = delete_punch(&conn, 42).expect_err("expected NotFound");
         assert!(err.to_string().contains("42"));
         assert!(std::error::Error::source(&err).is_none());
+    }
+
+    fn days_off_rows(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM days_off", [], |r| r.get(0))
+            .expect("count days_off")
+    }
+
+    #[test]
+    fn insert_day_off_stores_the_date_as_text() {
+        let conn = test_db();
+        insert_day_off(&conn, d(2026, 12, 18)).expect("insert");
+        let stored: String = conn
+            .query_row("SELECT \"date\" FROM days_off", [], |r| r.get(0))
+            .expect("row exists");
+        assert_eq!(stored, "2026-12-18");
+    }
+
+    #[test]
+    fn insert_day_off_twice_succeeds_and_leaves_one_row() {
+        let conn = test_db();
+        insert_day_off(&conn, d(2026, 12, 18)).expect("first");
+        insert_day_off(&conn, d(2026, 12, 18)).expect("second");
+        assert_eq!(days_off_rows(&conn), 1);
+    }
+
+    #[test]
+    fn delete_day_off_reports_whether_a_row_existed() {
+        let conn = test_db();
+        insert_day_off(&conn, d(2026, 12, 18)).expect("insert");
+        assert!(delete_day_off(&conn, d(2026, 12, 18)).expect("first delete"));
+        assert!(!delete_day_off(&conn, d(2026, 12, 18)).expect("second delete"));
+        assert!(!delete_day_off(&conn, d(2026, 12, 21)).expect("never marked"));
+    }
+
+    #[test]
+    fn delete_day_off_removes_only_that_date() {
+        let conn = test_db();
+        for day in [16, 17, 18] {
+            insert_day_off(&conn, d(2026, 12, day)).expect("insert");
+        }
+        delete_day_off(&conn, d(2026, 12, 17)).expect("delete");
+        let left = days_off_in_range(&conn, d(2026, 12, 14), d(2026, 12, 20)).expect("read");
+        assert_eq!(left, vec![d(2026, 12, 16), d(2026, 12, 18)]);
+    }
+
+    #[test]
+    fn days_off_in_range_includes_both_edges_and_excludes_outside() {
+        let conn = test_db();
+        for day in [13, 14, 16, 20, 21] {
+            insert_day_off(&conn, d(2026, 12, day)).expect("insert");
+        }
+        let found = days_off_in_range(&conn, d(2026, 12, 14), d(2026, 12, 20)).expect("read");
+        assert_eq!(
+            found,
+            vec![d(2026, 12, 14), d(2026, 12, 16), d(2026, 12, 20)]
+        );
+    }
+
+    #[test]
+    fn days_off_in_range_is_ascending_regardless_of_insert_order() {
+        let conn = test_db();
+        for date in [
+            d(2027, 1, 1),
+            d(2026, 12, 18),
+            d(2026, 12, 14),
+            d(2026, 12, 31),
+            d(2026, 12, 16),
+        ] {
+            insert_day_off(&conn, date).expect("insert");
+        }
+        let found = days_off_in_range(&conn, d(2026, 12, 14), d(2027, 1, 1)).expect("read");
+        assert_eq!(
+            found,
+            vec![
+                d(2026, 12, 14),
+                d(2026, 12, 16),
+                d(2026, 12, 18),
+                d(2026, 12, 31),
+                d(2027, 1, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn days_off_in_range_is_empty_for_no_rows_or_an_inverted_range() {
+        let conn = test_db();
+        assert!(
+            days_off_in_range(&conn, d(2026, 12, 14), d(2026, 12, 20))
+                .expect("empty table")
+                .is_empty()
+        );
+        insert_day_off(&conn, d(2026, 12, 16)).expect("insert");
+        assert!(
+            days_off_in_range(&conn, d(2026, 12, 20), d(2026, 12, 14))
+                .expect("inverted")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn days_off_in_range_propagates_a_db_error() {
+        let conn = test_db();
+        conn.execute("DROP TABLE days_off", []).expect("drop table");
+        assert!(matches!(
+            days_off_in_range(&conn, d(2026, 12, 14), d(2026, 12, 20)),
+            Err(StorageError::Db(_))
+        ));
+        assert!(matches!(
+            insert_day_off(&conn, d(2026, 12, 16)),
+            Err(StorageError::Db(_))
+        ));
+        assert!(matches!(
+            delete_day_off(&conn, d(2026, 12, 16)),
+            Err(StorageError::Db(_))
+        ));
+    }
+
+    #[test]
+    fn days_off_in_range_reports_a_corrupt_date() {
+        let conn = test_db();
+        conn.execute("INSERT INTO days_off (\"date\") VALUES ('2026-12-1x')", [])
+            .expect("raw insert");
+        let err = days_off_in_range(&conn, d(2026, 12, 1), d(2026, 12, 31));
+        assert!(matches!(
+            err,
+            Err(StorageError::CorruptRow { column: "date", .. })
+        ));
+    }
+
+    #[test]
+    fn marking_a_day_off_does_not_move_earliest_data_date() {
+        let conn = test_db();
+        insert_day_off(&conn, d(2026, 12, 1)).expect("insert");
+        assert_eq!(earliest_data_date(&conn).expect("read"), None);
+
+        conn.execute(
+            "INSERT INTO punches (at_utc, \"date\", kind) VALUES ('2026-12-16T09:00:00Z', '2026-12-16', 'start')",
+            [],
+        )
+        .expect("raw punch");
+        assert_eq!(
+            earliest_data_date(&conn).expect("read"),
+            Some(d(2026, 12, 16))
+        );
     }
 }

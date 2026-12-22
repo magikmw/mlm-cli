@@ -45,6 +45,8 @@ things known to be broken or confusing today. See §1.2a for that.
 - `+N` relative notation for future weeks and months. `WEEK_ID` and
   `MONTH` take `-N` for past ones (§3.6, §3.8). A future week takes
   `YYYY-WW` or `WW`, and a future month takes `YYYY-MM` or `MM`.
+  `mlm off` and `mlm delete off` are the exception: their `DATE`
+  takes `+N` (§3.10).
 - Other `mlm export` formats, such as JSON or CSV, and an `--output`
   file. `mlm export notes` prints plain text to stdout, and the user
   redirects it (§3.8).
@@ -191,6 +193,15 @@ the default target (40h = 2400 minutes).
 | `week_id` | `TEXT PRIMARY KEY` | `YYYY-WW`, ISO year + zero-padded ISO week, no `W` (e.g. `2026-07`) |
 | `target_minutes` | `INTEGER NOT NULL CHECK (target_minutes >= 0)` | absolute override; `0` is legal (a deliberate week off — an explicit "nothing owed this week" is meaningfully different from silently letting a normal week's deficit accrue) |
 
+**`days_off`** — one row per weekday marked off with `mlm off`
+(§3.10). Added by migration 2, so the schema version is 2. A database
+from an older mlm gains the table empty. An older mlm refuses a
+version-2 database with `could not migrate database`.
+
+| column | type | notes |
+|---|---|---|
+| `date` | `TEXT NOT NULL PRIMARY KEY` | `YYYY-MM-DD`, always Monday to Friday |
+
 ### 2.4 Derived, not stored
 
 - **Stints**: computed at read time from a date's punches via the
@@ -226,26 +237,34 @@ the default target (40h = 2400 minutes).
   sum. Every storage read behind this walk (the earliest data week, the
   target overrides, the punches) is a hard error when it fails (§6.1).
   No read falls back to a default target or to "no earlier weeks".
-- **Daily target**: `today's week target ÷ 5` (floor to the minute).
-  Purely derived from the week's target — no override, no storage.
-  Used only as the per-weekday increment for **required-by-day**
-  below; never displayed or compared on its own.
-- **Required-by-day**: the slice of the target due by end of today,
-  by today's weekday. Monday through Thursday it is `daily target ×
-  weekday number` (Mon=1 … Thu=4, same numbering as the ISO week
-  machinery already in use elsewhere, e.g. `week.rs`). Friday through
-  Sunday it is the week's full target, because the week has no more
-  workdays to spread the target over. That exact target can sit up to 4
-  minutes above `5 × daily target` when a target override is not a
-  multiple of 5 minutes. `required` always uses today's weekday, even
-  when `status DATE` shows another date, and it is computed for every
-  `status` of the current week. Compared against the week's
-  **fulfillment** (`carry_in + worked`, live-inclusive for the current
-  week, §2.4 above), it gives `gap = required − fulfillment`, the
-  figure the current week's headline shows in both `status` and `mlm
-  week` (§7.1, §7.2). Carry-in counts here, measured against a smaller,
-  day-scoped slice of the target instead of the whole week. The same
-  `required` feeds the estimated-EOD figure (§7.1).
+- **Workdays**: the current week's Monday to Friday, minus its days
+  off (§3.10).
+- **Daily target**: `today's week target ÷ workday count` (floor to the
+  minute). Purely derived from the week's target and its days off —
+  never displayed or compared on its own. With no day off it is
+  `target ÷ 5`.
+- **Required-by-day**: the slice of the target due by end of today:
+  `daily target × workdays on or before today`. A day off adds
+  nothing. From the week's last workday on, it is the full target, so
+  the figure never sits under a target that does not divide evenly.
+  With no workdays at all, it is the full target every day. With no
+  day off this is `daily target × weekday number` Monday to Thursday
+  (Mon=1 … Thu=4) and the full target Friday to Sunday. A 32h week
+  with Friday off asks 8h, 16h, 24h, 32h by end of Monday to Thursday;
+  with Monday off, 0h, 8h, 16h, 24h, 32h by end of Monday to Friday.
+  Marking or unmarking a day changes the figure for every day of that
+  week at once. `required` always uses today's weekday and the current
+  week's days off, even when `status DATE` shows another date, and it
+  is computed for every `status` of the current week. Compared against
+  the week's **fulfillment** (`carry_in + worked`, live-inclusive for
+  the current week, §2.4 above), it gives `gap = required −
+  fulfillment`, the figure the current week's headline shows in both
+  `status` and `mlm week` (§7.1, §7.2). Carry-in counts here, measured
+  against a smaller, day-scoped slice of the target instead of the
+  whole week, so a shortfall from earlier days still shows on a day
+  off. The same `required` feeds the estimated-EOD figure (§7.1).
+  Closed weeks, carry and `owed` never use `required`, so a day off
+  changes none of them. The week's target is what carries over.
 
 ## 3. CLI surface
 
@@ -390,7 +409,7 @@ ASCII digits, N is at least `1`, and leading zeros are tolerated
 crosses year boundaries and week 53. On 2026-01-05 (week 2026-02),
 `-2` is `2025-52`. On 2027-01-04 (week 2027-01), `-1` is `2026-53` and
 `-2` is `2026-52`. The year runs from `1000` to `9998`, so the earliest
-week `-N` reaches is `1000-01` (§6.1). There is no `+N` (§1.2), so a future week takes `YYYY-WW` or `WW`.
+week `-N` reaches is `1000-01` (§6.1). `WEEK_ID` has no `+N` (§1.2), so a future week takes `YYYY-WW` or `WW`.
 `mlm week --help` lists `WEEK_ID` as this:
 ``Week to show: YYYY-WW (e.g. 2026-07), a bare week number (e.g. 7), or `-N` for N weeks before this one (e.g. `-1` = last week). Defaults to the current week``.
 
@@ -578,7 +597,7 @@ These are usage errors from the argument parser, with exit `2` (§6.3):
 - `-w, --week <WEEK_ID>`: ``Week to export: YYYY-WW (e.g. 2026-07), a bare week number (e.g. 7), or `-N` for N weeks before this one (e.g. `-1` = last week)``
 - `-m, --month <MONTH>`: ``Month to export: YYYY-MM (e.g. 2026-03), a bare month number (e.g. 3), or `-N` for N months before this one (e.g. `-1` = last month)``
 
-### 3.9 `mlm delete note|punch [ID] [--date DATE]`
+### 3.9 `mlm delete note|punch [ID] [--date DATE]`, `mlm delete off [DATE]`
 
 List a date's notes or punches, or delete one of them by its position
 in that list. `delete` has the alias `del`, `note` the alias `n` and
@@ -644,6 +663,38 @@ on the next `status` or `week`, and that is accepted.
 `mlm delete note --help` and `mlm delete punch --help` list `ID` as
 this:
 ``Position in this date's list, numbered from 1, taken fresh when this runs (run with no ID to see it). 0 or a number past the list is rejected``.
+
+`mlm delete off [DATE]` unmarks a day off (§3.10). It takes no `ID`
+and has no list mode. `DATE` takes the §3.10 forms, positional or as
+`--date`/`-d`, and defaults to today. Giving both forms is a usage
+error, exit `2`. A marked date prints
+`deleted. to recreate: mlm off <YYYY-MM-DD>`, or
+`deleted. to recreate: mlm off` for today. A date that is not off
+prints `nothing to delete for <YYYY-MM-DD>.` Both exit `0`, so a
+mistyped date reads the same as an unmarked one.
+
+### 3.10 `mlm off [DATE]`
+
+Marks a weekday as a day off, so `required` spreads the week's target
+over the remaining workdays (§2.4). The week's target does not change.
+Lower it with `week target` when the day off means fewer hours.
+
+- `DATE`: today when absent. It takes the §3.4a forms plus `+N` for N
+  days after today, with the grammar of `-N` (`+0` rejected, leading
+  zeros allowed). Future dates are allowed. It may be given
+  positional or as `--date`/`-d`, and giving both is a usage error,
+  exit `2`. `mlm off -1` and `mlm off +3` work as positional values.
+- Only Monday to Friday can be marked. A Saturday or Sunday is a hard
+  error (§6.1), and so is `mlm off` with no date on a weekend.
+- Prints `Day off: <Wkd> <YYYY-MM-DD>`, e.g. `Day off: Fri 2026-12-18`,
+  and exits `0`. Marking a date that is already off prints the same
+  line and changes nothing.
+- A date with punches or notes can be marked. Its time still counts
+  toward every total, so work on a day off lowers what later days
+  owe.
+- No command lists days off. `status` shows `(day off)` on the date's
+  header (§7.1), and `mlm week` marks the row (§7.2), so a future day
+  off shows only in `mlm week`.
 
 ## 4. Time/duration semantics
 
@@ -1014,6 +1065,13 @@ and still exits `0`.
   date with no entries has a count of `0`, so `1` there prints
   `id 1 is out of range; only 0 entries for this date`. The `0` check
   comes first.
+- `off` and `delete off` `DATE` errors keep the `invalid DATE
+  "<input>": <cause>` shape and exit `1`. A malformed value, `+0`
+  included, reads `expected YYYY-MM-DD, -N or +N (N >= 1)`. A
+  weekend reads `<YYYY-MM-DD> is a <Weekday>; only Monday to Friday
+  can be marked off`, e.g.
+  `error: invalid DATE "+4": 2026-12-19 is a Saturday; only Monday to Friday can be marked off`.
+  With no `DATE` the input echoed is today's date.
 
 ### 6.2 Not errors
 
@@ -1113,9 +1171,11 @@ carry-in is exactly zero.
   `  (HH:MM continues previous day's stint)` when this date's
   chronologically-first punch was consumed by a §4.3.1 splice onto the
   previous date — e.g. `Fri 2026-02-13  (00:45 continues previous
-  day's stint)`. No bracket marker, no extra line. `status`-only:
-  `week`'s row for the same date shows no equivalent marker (§7.2) —
-  an accepted asymmetry, not a bug.
+  day's stint)`. No bracket marker, no extra line. The splice suffix
+  is `status`-only: `week`'s row for the same date shows no equivalent
+  marker (§7.2) — an accepted asymmetry, not a bug. A day off (§3.10)
+  appends `  (day off)` after any other suffix, e.g.
+  `Mon 2026-12-14  (day off)`, and `week` marks its row too.
 - **Day total** and **week** lines lead the output, ahead of the
   stint list — the "how much is left" figures are the point of a
   status check, not something to hunt for at the bottom.
@@ -1140,8 +1200,8 @@ carry-in is exactly zero.
   `worked` and `fulfillment` (§2.4) and today's day total, and is never
   stored.
 - `required` is the slice of the target due by end of today (§2.4),
-  `daily target × weekday number` Monday through Thursday and the full
-  target Friday through Sunday, always by today's weekday. `gap =
+  `daily target × workdays so far`, and the full target from the
+  week's last workday on, always by today's weekday. `gap =
   required − fulfillment`, with `fulfillment = carry_in + worked`
   live-inclusive. `X` is always `gap`'s absolute value. Which word
   prints carries the sign — a word switch, not an inline `-` (matching
@@ -1233,7 +1293,10 @@ carry-in is exactly zero.
   The week line changes form at Thursday-to-Friday midnight, from `left
   to 32h 00m by end of Thursday` to `left to 40h 00m target`. Monday
   through Thursday, `over` means today's slice is met while the week's
-  target may still be far off. The current week prints no whole-week
+  target may still be far off. With a day off later in the week, the
+  slice can reach the full target before Friday, e.g. `left to 32h 00m
+  by end of Thursday` with Friday off, and `over` then means the
+  week's target is met. The current week prints no whole-week
   remainder. It is `target - fulfillment`, which the parenthetical lets
   a reader compute, so Monday through Thursday `mlm week`'s `Target:`
   and the headline's `left to` figure name different amounts. A week
@@ -1445,6 +1508,10 @@ view a future week, because `status DATE` rejects a future date (§6.1).
 - `mlm week` shows no `est. EOD`.
 - One row per calendar date in the week, always all 7 even if some
   are empty (`00h 00m`) — consistent shape, easy to scan for gaps.
+  A day off (§3.10) appends ` (day off)` after the duration and any
+  `(incl. ongoing)`, before any `[!]` or `[i]` marker, e.g.
+  `  Fri 2026-12-18   00h 00m (day off)`. In a closed week the marker
+  changes no figure.
   `(incl. ongoing)` marks a date whose open stint's date equals today,
   and only when the requested week is the current one — not just "any
   date with an open stint." That row's total includes the running
@@ -1798,6 +1865,10 @@ narrow, deliberate exception to the write-command-silence rule above
 rather than a repeal of it. List mode prints that date's numbered
 entries (or `nothing to delete for <date>.` when there are none), and a
 successful delete prints a ready-to-run recreate command.
+
+`off` prints one line, `Day off: <Wkd> <YYYY-MM-DD>` (§3.10), and
+`delete off` one line, its recreate command or `nothing to delete for
+<YYYY-MM-DD>.` (§3.9). Both go to stdout.
 
 `delete`'s lines (§3.9) all go to stdout. List mode prints one line per
 entry, the number, two spaces, then the entry. A punch reads

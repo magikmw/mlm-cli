@@ -23,9 +23,16 @@ Glossary:
   left to / over
       The week line's figure. `X left to F` means X more reaches F, and
       `X over F` means fulfillment is X past F. Monday to Thursday F is
-      the slice of the target due by end of today (one fifth per weekday
-      so far), shown as `by end of <weekday>`. Friday to Sunday F is the
-      full target, shown as `<target> target`.
+      the slice of the target due by end of today, spread over the
+      week's workdays (Monday to Friday minus days off). It is shown as
+      `by end of <weekday>` and can name the full target, such as on a
+      Thursday with Friday off. Friday to Sunday F is the full target,
+      shown as `<target> target`.
+  day off
+      A weekday marked with `mlm off`. `mlm status` adds `  (day off)` to
+      the date's header, and `mlm week` adds ` (day off)` to the date's
+      row. A day off is left out when the week's target is spread over
+      workdays.
   est. EOD
       With a stint open today, the clock time at which that stint closes
       today's gap. It reads `done for today` instead when what is due by
@@ -89,8 +96,15 @@ pub enum Command {
     #[command(visible_alias = "n")]
     Note(NoteArgs),
 
+    /// Mark a weekday (Monday to Friday) as a day off, today by default.
+    ///
+    /// A day off does not change the week's target, which is spread over
+    /// the remaining workdays. To lower the target, use `mlm week target`.
+    Off(DayOffArgs),
+
     /// Delete a punch or note by its ephemeral, per-listing position for a
-    /// date (run with no ID first to list and number that date's entries).
+    /// date (run with no ID first to list and number that date's entries),
+    /// or unmark a day off with `delete off`, which takes a date, not an ID.
     #[command(visible_alias = "del")]
     Delete(DeleteArgs),
 
@@ -168,7 +182,8 @@ pub struct NoteArgs {
 // `delete note|punch` (SPEC §3.9).
 // ---------------------------------------------------------------------------
 
-/// `mlm delete note|punch [ID] [--date DATE]`. Mirrors `WeekArgs`'
+/// `mlm delete note|punch|off`. `note` and `punch` take
+/// `[ID] [--date DATE]`; `off` takes a date. Mirrors `WeekArgs`'
 /// top-level-command-with-its-own-subcommand-enum shape, but simpler:
 /// unlike `week`, there is no bare positional that could collide with
 /// the subcommand name, so — unlike `WeekArgs` —
@@ -181,8 +196,8 @@ pub struct DeleteArgs {
     pub target: DeleteTarget,
 }
 
-/// `note` and `punch` targets for `delete`, each taking the same
-/// `[ID] [--date DATE]` argument shape.
+/// `note`, `punch` and `off` targets for `delete`. `note` and `punch`
+/// take `[ID] [--date DATE]`. `off` takes `[DATE]`.
 #[derive(Subcommand, Debug)]
 pub enum DeleteTarget {
     /// Delete (or list) a note for a date.
@@ -192,6 +207,9 @@ pub enum DeleteTarget {
     /// Delete (or list) a punch for a date.
     #[command(visible_alias = "p")]
     Punch(DeleteEntryArgs),
+
+    /// Unmark a day off. Takes a date (default today), not an ID.
+    Off(DayOffArgs),
 }
 
 /// Shared `[ID] [--date DATE]` shape for `delete note` and
@@ -223,6 +241,31 @@ pub struct DeleteEntryArgs {
     // start/stop/note already use -- not here at the parsing level.
     #[arg(short, long, value_name = "DATE", allow_hyphen_values = true)]
     pub date: Option<String>,
+}
+
+/// `mlm off [DATE]` and `mlm delete off [DATE]`. `DATE` is a positional
+/// or the `--date` flag, never both.
+#[derive(Args, Debug)]
+pub struct DayOffArgs {
+    /// Weekday to use, Monday to Friday: YYYY-MM-DD, `-N` for N days
+    /// before today or `+N` for N days after (e.g. `+1` = tomorrow).
+    /// Defaults to today. `--date DATE` does the same.
+    #[arg(
+        value_name = "DATE",
+        allow_negative_numbers = true,
+        conflicts_with = "date_flag"
+    )]
+    pub date: Option<String>,
+
+    /// Same as the positional DATE. Give one form, not both.
+    #[arg(
+        short = 'd',
+        long = "date",
+        value_name = "DATE",
+        allow_hyphen_values = true,
+        conflicts_with = "date"
+    )]
+    pub date_flag: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -908,6 +951,140 @@ mod tests {
     fn delete_id_past_u32_max_is_rejected_by_clap() {
         let err = parse(&["mlm", "delete", "note", "4294967296"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
+    // --- off / delete off: cli surface -----------------------------------
+
+    /// Debug text of the parsed command, so tests compare whole values
+    /// without matching on variants.
+    fn parse_off(extra: &[&str]) -> clap::error::Result<String> {
+        let mut argv = vec!["mlm", "off"];
+        argv.extend_from_slice(extra);
+        parse(&argv).map(|c| format!("{:?}", c.command))
+    }
+
+    fn parse_delete_off(extra: &[&str]) -> clap::error::Result<String> {
+        let mut argv = vec!["mlm", "delete", "off"];
+        argv.extend_from_slice(extra);
+        parse(&argv).map(|c| format!("{:?}", c.command))
+    }
+
+    fn day_off_debug(date: Option<&str>, flag: Option<&str>) -> String {
+        format!("DayOffArgs {{ date: {date:?}, date_flag: {flag:?} }}")
+    }
+
+    fn off_debug(date: Option<&str>, flag: Option<&str>) -> String {
+        format!("Off({})", day_off_debug(date, flag))
+    }
+
+    fn delete_off_debug(date: Option<&str>, flag: Option<&str>) -> String {
+        format!(
+            "Delete(DeleteArgs {{ target: Off({}) }})",
+            day_off_debug(date, flag)
+        )
+    }
+
+    #[test]
+    fn off_with_no_args_has_no_date() {
+        assert_eq!(parse_off(&[]).unwrap(), off_debug(None, None));
+        assert_eq!(parse_delete_off(&[]).unwrap(), delete_off_debug(None, None));
+    }
+
+    #[test]
+    fn off_positional_takes_negative_plus_and_absolute_dates() {
+        for v in ["-1", "+3", "2026-12-18"] {
+            assert_eq!(parse_off(&[v]).unwrap(), off_debug(Some(v), None));
+            assert_eq!(
+                parse_delete_off(&[v]).unwrap(),
+                delete_off_debug(Some(v), None)
+            );
+        }
+    }
+
+    #[test]
+    fn off_date_flag_long_and_short_take_hyphen_and_plus_values() {
+        for (extra, want) in [
+            (&["--date", "-1"][..], "-1"),
+            (&["-d", "+2"][..], "+2"),
+            (&["--date=2026-12-18"][..], "2026-12-18"),
+        ] {
+            assert_eq!(parse_off(extra).unwrap(), off_debug(None, Some(want)));
+            assert_eq!(
+                parse_delete_off(extra).unwrap(),
+                delete_off_debug(None, Some(want))
+            );
+        }
+    }
+
+    #[test]
+    fn off_with_both_date_forms_is_a_conflict() {
+        for extra in [
+            &["2026-12-18", "--date", "2026-12-17"][..],
+            &["-1", "-d", "-2"][..],
+            &["--date", "+1", "+2"][..],
+        ] {
+            let err = parse_off(extra).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{extra:?}"
+            );
+            let err = parse_delete_off(extra).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{extra:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn usage_error_for_both_date_forms_exits_two() {
+        for argv in [
+            &["mlm", "off", "-1", "-d", "-2"][..],
+            &["mlm", "delete", "off", "-1", "-d", "-2"][..],
+        ] {
+            let failure = parse_in_utc(&os(argv)).unwrap_err();
+            assert_eq!(failure.exit_code(), 2, "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn off_rejects_a_second_positional() {
+        let err = parse_off(&["2026-12-18", "2026-12-17"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+        let err = parse_delete_off(&["2026-12-18", "extra"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn off_has_no_short_alias() {
+        assert!(parse(&["mlm", "o"]).is_err());
+        assert!(parse(&["mlm", "delete", "o"]).is_err());
+    }
+
+    #[test]
+    fn glossary_describes_the_workday_slice() {
+        let flat = GLOSSARY.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains("spread over the week's workdays (Monday to Friday minus days off)"));
+        assert!(flat.contains("can name the full target"));
+        assert!(!flat.contains("one fifth"));
+        assert!(GLOSSARY.contains("by end of <weekday>"));
+        assert!(GLOSSARY.contains("<target> target"));
+    }
+
+    #[test]
+    fn glossary_has_a_day_off_entry_after_left_to_over() {
+        let left = GLOSSARY.find("\n  left to / over\n").unwrap();
+        let off = GLOSSARY.find("\n  day off\n").unwrap();
+        let eod = GLOSSARY.find("\n  est. EOD\n").unwrap();
+        assert!(left < off && off < eod);
+        assert!(GLOSSARY.contains("`  (day off)`"));
+        assert!(GLOSSARY.contains("` (day off)`"));
+        let flat = GLOSSARY.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("A day off is left out when the week's target is spread over workdays.")
+        );
     }
 
     // --- help surface, argument-order interception (T5) ------------------

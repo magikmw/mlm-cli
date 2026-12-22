@@ -14,8 +14,8 @@ spec.
 ## Current state
 
 All commands (`start`, `stop`, `note`, `delete`, `status`, `week`,
-`week target`, `export notes`) are implemented, tested, and match
-`docs/dev/SPEC.md`.
+`week target`, `export notes`, `off`, `delete off`) are implemented,
+tested, and match `docs/dev/SPEC.md`.
 Remaining stretch ideas (not implemented):
 
 - dashboard layout/widgets (ratatui: `Chart`/`Sparkline`/`BarChart`)
@@ -35,8 +35,9 @@ mapping (`exit_code`: 0, 1, or 141 for a broken stdout pipe),
 - `src/db.rs` — SQLite connection + schema/migrations, app-data path
   resolution via `directories::ProjectDirs` (+ `MLM_DB_PATH` override)
 - `src/time.rs` — TIME/DURATION parsing and the one duration formatter
-- `src/date.rs` — DATE/WEEK_ID/MONTH parsing, `WeekId`, and a month's
-  first and last day
+- `src/date.rs` — DATE/WEEK_ID/MONTH parsing, `WeekId`, a month's
+  first and last day, and `resolve_day_off_date` (the `off` /
+  `delete off` DATE, which also takes `+N` and rejects weekends)
 - `src/zone.rs` — local zone resolution (`MLM_TZ`, then `TZ`, then the
   OS zone) and the zone error
 - `src/test_support.rs` — `#[cfg(test)]` POSIX rule-string zones for
@@ -48,9 +49,12 @@ mapping (`exit_code`: 0, 1, or 141 for a broken stdout pipe),
   week-target-override read, and one ranged note read
   (`notes_in_range`, an inclusive date range in, a flat `Vec<Note>`
   out, ascending by date, insertion order within a date) that
-  `week --notes` and `export notes` call
+  `week --notes` and `export notes` call. The `days_off` table has
+  `insert_day_off`, `delete_day_off` and the ranged
+  `days_off_in_range`
 - `src/stint.rs` — LIFO stint-pairing algorithm (§4.3)
-- `src/week.rs` — target/carry/fulfillment accounting (§2.4/§5)
+- `src/week.rs` — target/carry/fulfillment accounting (§2.4/§5), and
+  `required` over the current week's `Workdays`
 - `src/anomalies.rs` — per-date anomaly facts (E7, stale, E8, overlap,
   refused joins) built from raw punch buckets, and their rendered
   lines. `status`, `week` rows, the carry scan and `stop`'s
@@ -58,8 +62,9 @@ mapping (`exit_code`: 0, 1, or 141 for a broken stdout pipe),
 - `src/lookback.rs` — today's lookback scan (ages 1-14), the yesterday
   hint and `mlm start`'s stderr warnings
 - `src/history.rs` — the shared history loader. One earliest-date read,
-  one ranged punch read and one ranged target read build the week
-  ledger and the bucketed punches for `status` and `mlm week`. Any read
+  one ranged punch read, one ranged target read and one ranged
+  days-off read build the week ledger, the bucketed punches and the
+  day-off marks for `status` and `mlm week`. Any read
   failure is an error. `stop`'s orphaned-end warning also uses its
   `PunchBuckets` view, over a three-date punch read of its own.
   `mlm week --notes` makes one ranged note read of its own, outside the

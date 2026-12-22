@@ -1,13 +1,14 @@
 //! Shared history loader for `status` and `mlm week` (SPEC §2.4).
 //!
-//! One earliest-date read, one ranged punch read and one ranged target
-//! read feed the week ledger and hand back the bucketed punches, so every
-//! consumer works from the same data. The loader visits only dates that
-//! have punches, so a far-future week id costs nothing extra. Any storage
-//! failure is an error, never a default. `mlm week --notes` makes one
-//! ranged note read of its own, outside this loader.
+//! One earliest-date read, one ranged punch read, one ranged target read
+//! and one ranged days-off read feed the week ledger and hand back the
+//! bucketed punches, so every consumer works from the same data. The
+//! loader visits only dates that have punches, so a far-future week id
+//! costs nothing extra. Any storage failure is an error, never a
+//! default. `mlm week --notes` makes one ranged note read of its own,
+//! outside this loader.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -17,7 +18,7 @@ use crate::anomalies::DateBuckets;
 use crate::date::WeekId;
 use crate::stint;
 use crate::storage::{self, Punch};
-use crate::week::{self, WeekAccounting, WeekLedger};
+use crate::week::{self, WeekAccounting, WeekLedger, Workdays};
 
 /// Punches bucketed by local date. Only dates that have punches are keys.
 #[derive(Debug, Clone, Default)]
@@ -70,9 +71,21 @@ pub struct History {
     /// Today's running-stint minutes. Zero unless today's week is the
     /// shown week or an earlier one.
     pub live_minutes: i64,
+    /// Days off within the loader's read range.
+    pub days_off: BTreeSet<Date>,
 }
 
 impl History {
+    /// True when `date` is marked off.
+    pub fn is_day_off(&self, date: Date) -> bool {
+        self.days_off.contains(&date)
+    }
+
+    /// `week`'s Monday to Friday minus its days off.
+    pub fn workdays(&self, week: WeekId) -> Workdays {
+        Workdays::of_week(week, &self.days_off)
+    }
+
     /// One week's accounting, walked over the ledger.
     pub fn accounting(&self, week: WeekId) -> WeekAccounting {
         week::week_accounting(week, &self.ledger, &self.ledger)
@@ -92,6 +105,9 @@ pub fn load_history(
     let (from, to) = read_range(start_week, shown);
     let punches = storage::punches_in_range(conn, from, to)?;
     let targets = storage::week_targets_in_range(conn, start_week, shown)?;
+    let days_off: BTreeSet<Date> = storage::days_off_in_range(conn, from, to)?
+        .into_iter()
+        .collect();
 
     let buckets = PunchBuckets::from_punches(&punches);
     let live_minutes = live_for(&buckets, today, shown, now_utc);
@@ -103,6 +119,7 @@ pub fn load_history(
         buckets,
         earliest_date,
         live_minutes,
+        days_off,
     })
 }
 
@@ -508,6 +525,112 @@ mod tests {
             (300, -2400, 180, -2220)
         );
         assert_eq!((w8.owed, w8.carry_out), (2520, -2520));
+    }
+
+    // ---- days off ----
+
+    fn mark_off(conn: &Connection, date: Date) {
+        conn.execute(
+            "INSERT INTO days_off (date) VALUES (?1)",
+            [date.to_string()],
+        )
+        .expect("mark day off");
+    }
+
+    fn load_week7(conn: &Connection) -> History {
+        load_history(
+            conn,
+            wk(2026, 7),
+            d(2026, 2, 12),
+            now_utc(2026, 2, 12, 18, 0),
+        )
+        .expect("load")
+    }
+
+    #[test]
+    fn days_off_in_the_walked_range_are_loaded() {
+        let conn = test_db();
+        span(&conn, d(2026, 2, 3), (9, 0), (10, 0));
+        mark_off(&conn, d(2026, 2, 6));
+        mark_off(&conn, d(2026, 2, 13));
+        let h = load_week7(&conn);
+        assert!(h.is_day_off(d(2026, 2, 6)));
+        assert!(h.is_day_off(d(2026, 2, 13)));
+        assert!(!h.is_day_off(d(2026, 2, 12)));
+        assert_eq!(h.days_off.len(), 2);
+    }
+
+    #[test]
+    fn days_off_after_the_shown_week_are_not_loaded() {
+        let conn = test_db();
+        span(&conn, d(2026, 2, 3), (9, 0), (10, 0));
+        mark_off(&conn, d(2026, 2, 20));
+        assert!(!load_week7(&conn).is_day_off(d(2026, 2, 20)));
+
+        let conn = test_db();
+        span(&conn, d(2026, 2, 3), (9, 0), (10, 0));
+        mark_off(&conn, d(2026, 2, 13));
+        let h = load_history(
+            &conn,
+            wk(2026, 6),
+            d(2026, 2, 12),
+            now_utc(2026, 2, 12, 18, 0),
+        )
+        .expect("load");
+        assert!(!h.is_day_off(d(2026, 2, 13)));
+    }
+
+    #[test]
+    fn a_day_off_alone_does_not_anchor_the_walk() {
+        let conn = test_db();
+        mark_off(&conn, d(2026, 1, 7));
+        let h = load_week7(&conn);
+        assert_eq!(h.earliest_date, None);
+        assert_eq!(h.accounting(wk(2026, 7)).carry_in, 0);
+        let far = load_history(
+            &conn,
+            wk(2026, 20),
+            d(2026, 2, 12),
+            now_utc(2026, 2, 12, 18, 0),
+        )
+        .expect("load");
+        assert_eq!(far.accounting(wk(2026, 20)).carry_in, 0);
+    }
+
+    #[test]
+    fn a_day_off_in_a_closed_week_changes_no_figure() {
+        let build = |marked: bool| {
+            let conn = test_db();
+            span(&conn, d(2026, 2, 3), (9, 0), (17, 0));
+            span(&conn, d(2026, 2, 10), (9, 0), (12, 0));
+            if marked {
+                mark_off(&conn, d(2026, 2, 4));
+            }
+            load_week7(&conn)
+        };
+        let (plain, marked) = (build(false), build(true));
+        for week in [wk(2026, 6), wk(2026, 7)] {
+            assert_eq!(plain.accounting(week), marked.accounting(week));
+        }
+    }
+
+    #[test]
+    fn workdays_come_from_the_marks_of_that_week() {
+        let conn = test_db();
+        span(&conn, d(2026, 2, 3), (9, 0), (10, 0));
+        mark_off(&conn, d(2026, 2, 13));
+        let h = load_week7(&conn);
+        let expected = Workdays::of_week(wk(2026, 7), &BTreeSet::from([d(2026, 2, 13)]));
+        assert_eq!(h.workdays(wk(2026, 7)), expected);
+        assert_eq!(h.workdays(wk(2026, 6)), Workdays::FULL);
+    }
+
+    #[test]
+    fn dropped_days_off_table_is_an_error() {
+        let conn = test_db();
+        span(&conn, d(2026, 2, 3), (9, 0), (17, 0));
+        conn.execute("DROP TABLE days_off", []).unwrap();
+        assert!(load_err(&conn).to_string().contains("database error"));
     }
 
     // ---- failures are hard errors ----

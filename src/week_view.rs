@@ -19,6 +19,7 @@
 //!   (`storage::notes_in_range`, Monday to Sunday), after the loader and
 //!   outside it. Without the flag it makes no note read.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 
 use jiff::civil::Date;
@@ -59,6 +60,10 @@ pub struct WeekRow {
     pub minutes: i64,
     /// `(incl. ongoing)` marker: an open stint AND this date is today.
     pub is_ongoing: bool,
+    /// True when the row's date is marked off. `push_rows` appends
+    /// `render::DAY_OFF_ROW_MARKER` after the duration and `(incl. ongoing)`,
+    /// before `[!]` and `[i]`.
+    pub is_day_off: bool,
     /// `[!]` marker, via `render::DateAnomalies::has_any()` exclusively.
     pub has_anomaly: bool,
     /// `[i]` marker: this row's date is the overnight stint's date. Never
@@ -127,6 +132,9 @@ fn push_rows(out: &mut String, view: &WeekView) {
         out.push_str(&format_minutes(row.minutes));
         if row.is_ongoing {
             out.push_str(" (incl. ongoing)");
+        }
+        if row.is_day_off {
+            out.push_str(render::DAY_OFF_ROW_MARKER);
         }
         out.push_str(row_markers(row));
         out.push('\n');
@@ -215,7 +223,8 @@ fn push_totals(out: &mut String, view: &WeekView) {
 /// the week, which `history::load_history` guarantees.
 ///
 /// Anomalies go through `anomalies::build_facts` exclusively, never
-/// `day.has_anomaly()`/`day.anomalies()` directly.
+/// `day.has_anomaly()`/`day.anomalies()` directly. `days_off` marks each
+/// row's date.
 fn build_rows_from(
     dates: [Date; 7],
     buckets: &PunchBuckets,
@@ -223,6 +232,7 @@ fn build_rows_from(
     now_utc: Timestamp,
     tz: &TimeZone,
     overnight: Option<Date>,
+    days_off: &BTreeSet<Date>,
 ) -> [WeekRow; 7] {
     std::array::from_fn(|i| {
         let date = dates[i];
@@ -236,6 +246,7 @@ fn build_rows_from(
             minutes: ctx.day.completed_minutes()
                 + if is_today { ctx.day.live_minutes() } else { 0 },
             is_ongoing: ctx.day.is_ongoing() && is_today,
+            is_day_off: days_off.contains(&date),
             has_anomaly: facts.has_any(),
             has_overnight: Some(date) == overnight,
             notes: Vec::new(),
@@ -253,7 +264,15 @@ fn build_rows(
 ) -> [WeekRow; 7] {
     let buckets = PunchBuckets::from_punches(punches);
     let overnight = lookback::overnight_stint(&buckets, today, now_utc, tz).map(|o| o.date);
-    build_rows_from(dates, &buckets, today, now_utc, tz, overnight)
+    build_rows_from(
+        dates,
+        &buckets,
+        today,
+        now_utc,
+        tz,
+        overnight,
+        &BTreeSet::new(),
+    )
 }
 
 /// Build the full `WeekView` for `week`, with no notes attached. Every
@@ -278,6 +297,7 @@ pub fn build_week_view(
         now_utc,
         tz,
         overnight,
+        &history.days_off,
     );
     let acct = history.accounting(week);
     let carry_marker = carry_scan::carry_marker(&history, week, today, now_utc, tz);
@@ -286,7 +306,7 @@ pub fn build_week_view(
         week_id_display: week.to_string(),
         span_start_display: format_date(start),
         span_end_display: format_date(end),
-        headline: render::week_headline(&acct, today),
+        headline: render::week_headline(&acct, today, history.workdays(week)),
         rows,
         carry_in_minutes: acct.carry_in,
         worked_minutes: acct.worked,
@@ -373,6 +393,7 @@ mod tests {
             date_display: format_date(date),
             minutes,
             is_ongoing: false,
+            is_day_off: false,
             has_anomaly: false,
             has_overnight: false,
             notes: Vec::new(),
@@ -2153,5 +2174,139 @@ Target:        40h 00m
         let mut full: &mut [u8] = &mut [];
         let err = run(&conn, &fixed_now(), &args, &mut full).unwrap_err();
         assert!(err.downcast_ref::<crate::OutputError>().is_some());
+    }
+
+    // ---- days off ----
+
+    fn mark_off(conn: &Connection, date: Date) {
+        conn.execute(
+            "INSERT INTO days_off (date) VALUES (?1)",
+            [date.to_string()],
+        )
+        .expect("mark day off");
+    }
+
+    #[test]
+    fn day_off_row_marker_renders_after_the_duration() {
+        let plain = render_week(&example_a());
+        let mut view = example_a();
+        view.rows[4].is_day_off = true;
+        let out = render_week(&view);
+        assert!(
+            out.lines()
+                .any(|l| l == "  Fri 2026-02-13   00h 00m (day off)"),
+            "{out}"
+        );
+        let others = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|l| !l.contains("Fri 2026-02-13"))
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(others(&out), others(&plain));
+    }
+
+    #[test]
+    fn day_off_row_marker_follows_incl_ongoing_and_precedes_markers() {
+        let mut view = example_a();
+        view.rows[3].is_day_off = true;
+        view.rows[3].has_anomaly = true;
+        view.rows[3].has_overnight = true;
+        let out = render_week(&view);
+        assert!(
+            out.lines()
+                .any(|l| l == "  Thu 2026-02-12   07h 25m (incl. ongoing) (day off)  [!] [i]"),
+            "{out}"
+        );
+        view.rows[3].has_overnight = false;
+        let out = render_week(&view);
+        assert!(
+            out.lines()
+                .any(|l| l == "  Thu 2026-02-12   07h 25m (incl. ongoing) (day off)  [!]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn build_week_view_marks_the_day_off_rows() {
+        let conn = new_test_db();
+        mark_off(&conn, d(2026, 2, 13));
+        mark_off(&conn, d(2026, 2, 9));
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
+        let flags: Vec<bool> = view.rows.iter().map(|r| r.is_day_off).collect();
+        assert_eq!(flags, [true, false, false, false, true, false, false]);
+        let out = render_week(&view);
+        assert!(
+            out.lines()
+                .any(|l| l.ends_with("Mon 2026-02-09   00h 00m (day off)")),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn build_week_view_shows_a_future_week_marks() {
+        let conn = new_test_db();
+        mark_off(&conn, d(2026, 2, 20));
+        let future = build_week_view(&conn, wk(2026, 8), &fixed_now()).unwrap();
+        assert!(future.rows[4].is_day_off);
+        let current = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
+        assert!(current.rows.iter().all(|r| !r.is_day_off));
+    }
+
+    #[test]
+    fn build_week_view_headline_uses_the_week_workdays() {
+        let conn = new_test_db();
+        week_target::set_week_target(&conn, &wk(2026, 7), 1920).unwrap();
+        mark_off(&conn, d(2026, 2, 13));
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
+        assert_eq!(view.headline, "32h 00m left to 32h 00m by end of Thursday");
+
+        let later = zdt_utc(2026, 2, 20, 12, 0, 0);
+        let marked = build_week_view(&conn, wk(2026, 7), &later).unwrap();
+        let plain_conn = new_test_db();
+        week_target::set_week_target(&plain_conn, &wk(2026, 7), 1920).unwrap();
+        let plain = build_week_view(&plain_conn, wk(2026, 7), &later).unwrap();
+        assert!(marked.headline.starts_with("Total behind:"));
+        assert_eq!(marked.headline, plain.headline);
+    }
+
+    #[test]
+    fn a_past_day_off_changes_no_closed_week_figure() {
+        let build = |marked: bool, week: WeekId| {
+            let conn = new_test_db();
+            seed_week(&conn, wk(2026, 6), &[((9, 0), (17, 0))], 0);
+            seed_week(&conn, wk(2026, 7), &[((9, 0), (12, 0))], 0);
+            if marked {
+                mark_off(&conn, d(2026, 2, 4));
+            }
+            build_week_view(&conn, week, &fixed_now()).unwrap()
+        };
+        for week in [wk(2026, 6), wk(2026, 7)] {
+            let (plain, marked) = (build(false, week), build(true, week));
+            assert_eq!(plain.carry_in_minutes, marked.carry_in_minutes);
+            assert_eq!(plain.worked_minutes, marked.worked_minutes);
+            assert_eq!(plain.fulfillment_minutes, marked.fulfillment_minutes);
+            assert_eq!(plain.target_minutes, marked.target_minutes);
+            assert_eq!(plain.headline, marked.headline);
+            assert_eq!(plain.carry_marker, marked.carry_marker);
+        }
+    }
+
+    #[test]
+    fn a_day_off_with_punches_keeps_the_minutes() {
+        let conn = new_test_db();
+        seed_week(&conn, wk(2026, 7), &[((9, 0), (17, 0))], 2);
+        mark_off(&conn, d(2026, 2, 11));
+        let view = build_week_view(&conn, wk(2026, 7), &fixed_now()).unwrap();
+        assert_eq!(view.rows[2].minutes, 480);
+        assert!(view.rows[2].is_day_off);
+        assert_eq!(view.worked_minutes, 480);
+    }
+
+    #[test]
+    fn build_week_view_errors_when_days_off_is_unreadable() {
+        let conn = new_test_db();
+        conn.execute("DROP TABLE days_off", []).unwrap();
+        assert!(build_week_view(&conn, wk(2026, 7), &fixed_now()).is_err());
     }
 }

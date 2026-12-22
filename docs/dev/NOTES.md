@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 192
+- **Next entry**: 201
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: none
+- **Active changeset**: `days-off` (all phases done up to release), target `v0.7.0`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2720,6 +2720,123 @@ original expected strings. Deviations are in
 clippy, 1091 tests; a release build with an `i64::MAX` target and an
 open stint prints `168h 00m` and exits 0. Phase 13 skipped as a small
 fix, phase 14 skipped per entry 188.
+
+### 192. short-week-required: 8h daily floor
+
+The user found a 32h week asked for 12h 48m by end of Tuesday, where
+they expect 16h. Option 1 chosen from three (fixed 8h floor; a stored
+workday count; marked days off): daily target = `max(target ÷ 5, 8h)`,
+Monday through Thursday `required = min(target, daily × weekday)`.
+No schema change. Known issue: a day off early in the week shows
+behind until later days catch up. Spec:
+`specs/2026-12-15-short-week-required.md`, against `v0.6.1`.
+
+### 193. Pivot to days off
+
+Spec review of entry 192 (`plans/reports/days-off-option1-spec-review.md`)
+showed the 8h floor puts evenly spread short weeks, and weeks with
+Monday off, behind every Monday through Thursday. The user trusts the
+week line for exactly how much to work today, so option 1 is dropped
+for option 3, marked days off. Decisions: a day off spreads the
+target over the remaining workdays and never changes the target
+(option A); `mlm off [DATE]` and `mlm delete off [DATE]`; their `DATE`
+takes `+N` too. Changeset renamed `days-off`, spec
+`specs/2026-12-15-days-off.md`.
+
+### 194. days-off spec locked
+
+Spec review (`plans/reports/days-off-spec-review.md`, 9 findings and
+13 undeclared gaps) folded. User triage: a shortfall still showing on
+a day off, work on a day off counting, five days off asking the full
+target, future days off visible only in `mlm week`, and a closed
+week's marker changing no figure are all by design; the target is
+what carries over, days off only shape the current week's daily
+figure. The schema-2 downgrade break goes in the `v0.7.0` changelog.
+`off` and `delete off` take `DATE` positional or as `--date`/`-d`,
+both is a usage error. Phase 14 runs at tier `returning`: the change
+alters `required`, which an existing user relies on daily.
+
+### 195. days-off plan review folded
+
+Plan review (`plans/reports/days-off-plan-review.md`, 10 findings, 11
+undeclared gaps) folded into `plans/days-off-plan.md`. F1: T4 owns
+`carry_scan.rs`, whose tests build `History` literally. F2/F3: no task
+opens its worktree before its dependencies merge, so T3/T4 code against
+merged code; days off reach `required` as an argument, not an
+accounting field. F9: the end-to-end `off` then `status`/`week` check
+is the coordinator's at the merge gate. The 11 undeclared gaps are
+held for the user's known-issues pass before merge to `main`. User
+standing instruction: run the ladder to the end, final review on Opus
+(approved), stop before merging to `main`.
+
+### 196. days-off task plans written
+
+Four task plans under `plans/days-off-task-*.md`. Signatures pinned by
+T1 (`insert_day_off`, `delete_day_off`, `days_off_in_range`) and T2
+(`resolve_day_off_date`, new `Cause` variants `DayOffShape`, `Weekend`).
+T4 passes a `Workdays` set as an argument; `WeekAccounting` unchanged.
+Coordinator decisions: the `--help` glossary in `src/cli.rs` (T3) gains
+a `day off` entry for the new markers; the `(yesterday)` header test
+in the changeset plan was wrong (no such header suffix), T4 tests the
+day-off suffix against the splice suffix. No clock injection in the
+binary, so current-week cases are inline tests with a fixed `now`.
+
+### 197. days-off tasks merged; supersedes decision 17's ÷ 5
+
+T1 (`377e11d`), T2 (`59830c9`), T4 (`ac68394`) and T3 (`08470f6`)
+merged; 1238 tests, fmt and clippy clean after each. T3 report:
+`plans/reports/days-off-task-3-report.md` (two test-assertion
+deviations). T4 wrote its two CLI test files after the code, so they
+never ran red. Coverage-baseline conflicts on merge resolved by keeping
+the integration side; the gate re-ratchets on commit. The daily target
+is now `target ÷ workday count` (decision 17's `÷ 5` holds only with no
+day off), and `required` counts workdays up to today, full target from
+the last workday on. Merge-gate end-to-end check on a release build
+(today Tue 2026-12-15, 32h target): 12h 48m by end of Tuesday with no
+mark, 16h 00m with Friday off, 10h 40m with Monday and Friday off;
+`status -1` header `Mon 2026-12-14  (day off)`; `mlm week` rows carry
+`day off`; `off +4` (Saturday) exits 1 with the weekend cause; both
+date forms exit 2; `delete off` recreate line and `nothing to delete`.
+SPEC, README and AGENTS updated per the plan's §7.
+
+### 198. days-off final review and fix pass
+
+Final review ran on Opus (user-approved), ship-with-followups, three
+low findings (`plans/reports/days-off-final-review.md`). The box path
+failed under auto mode, so it ran the verification set via
+`--manifest-path` and drove `mlm` through a scratch test in its clone;
+every Tuesday figure of the 32h table matched. No mutation runs. F1
+(SPEC §7.1 header sentence order) and the AGENTS wrap fixed by the
+coordinator in `d63e3dd`; F3 rewrap merged as the fix pass
+(`29104bb`), 1238 tests green; F2 (schema-2 changelog line) is a
+release step. Phase 14 blocked: auto mode refused the fresh-eyes
+agent's `bwrap`-rewritten commands, so it never ran
+(`plans/reports/days-off-fresh-eyes.md`); the user decides how to
+re-run it. Stopped before merging to `main` for the user's
+known-issues pass.
+
+### 199. days-off known-issues triage
+
+The user went through the 12 candidates. Eleven are by design, so
+SPEC §1.2a stays empty. `+N` on `off` and `delete off` only is by
+design for now; `+N` for weeks and months stays on the README's planned
+list. One fix: the `mlm week` row marker is now ` (day off)`, matching
+`(incl. ongoing)` (`54d5c98`, merged in `41949d4`, 1238 tests green).
+The `status` header suffix is unchanged.
+
+### 200. days-off fresh-eyes check
+
+Phase 14 ran with a general-purpose agent that wrote the full `bwrap`
+command itself, so auto mode reviewed what ran. `cd-fresh-eyes` fails
+under auto mode because its hook rewrites the command after the review
+and then rejects the rewritten form when it is sent again. The hook
+repair is open and waits until after the release.
+
+13 findings (`plans/reports/days-off-fresh-eyes-2.md`), no wrong figure
+and no crash. The user approved three wording fixes (1, 11, 12): `off
+--help` says the week's target does not change, README lists `off`
+among the commands without an alias and among those that print. The
+rest stay as they are. The user approved the merge into local `main`.
 
 ## Open questions (still need answers)
 

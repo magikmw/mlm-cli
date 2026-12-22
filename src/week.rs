@@ -225,41 +225,85 @@ pub fn week_accounting(
         .expect("week_series is never empty")
 }
 
-/// The week's target divided by 5, floored to the minute (SPEC §2.4,
-/// NOTES decision 17). One weekday's slice of the target.
+/// The weekdays of one week that carry the target: Monday to Friday minus
+/// the days off. Bit 0 is Monday, bit 4 is Friday.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Workdays(u8);
+
+impl Workdays {
+    /// Monday to Friday, no day off.
+    pub const FULL: Self = Self(0b1_1111);
+
+    /// `week`'s Monday to Friday minus the dates in `days_off`.
+    pub fn of_week(week: WeekId, days_off: &BTreeSet<Date>) -> Self {
+        let mut mask = 0u8;
+        for (i, date) in week.dates().iter().take(5).enumerate() {
+            if !days_off.contains(date) {
+                mask |= 1 << i;
+            }
+        }
+        Self(mask)
+    }
+
+    /// How many workdays the week has.
+    pub fn count(self) -> i64 {
+        i64::from(self.0.count_ones())
+    }
+
+    /// Workdays on or before the weekday numbered `weekday_number`
+    /// (Monday = 1). Saturday and Sunday count all of them.
+    pub fn through(self, weekday_number: i64) -> i64 {
+        let n = weekday_number.clamp(0, 5) as u32;
+        i64::from((self.0 & ((1u8 << n) - 1)).count_ones())
+    }
+
+    /// The weekday number (1 to 5) of the last workday, `None` with none.
+    pub fn last(self) -> Option<i64> {
+        (self.0 != 0).then(|| i64::from(8 - self.0.leading_zeros()))
+    }
+}
+
+/// The week's target divided over `workday_count` workdays, floored to the
+/// minute (SPEC §3.4, NOTES decision 17 as amended by the days-off entry).
+/// With no workday the target is returned whole, so nothing divides by zero.
 ///
-/// Purely derived from the target — no override, no storage, no
-/// interaction with carry.
+/// Purely derived from the target and the workday count. No carry, no
+/// override, no storage.
 ///
-/// `div_euclid` rather than `/` on purpose: `/` truncates toward zero,
-/// which is not flooring for negative inputs. The schema forbids a
-/// negative `target_minutes`, so today the two agree — but §2.4 says
-/// "floor", so this writes floor. Do not "simplify" it back to `/`.
-pub fn daily_target_minutes(week_target_minutes: i64) -> i64 {
-    week_target_minutes.div_euclid(5)
+/// `div_euclid` rather than `/` on purpose: it floors for negative inputs.
+/// Do not "simplify" it back to `/`.
+pub fn daily_target_minutes(week_target_minutes: i64, workday_count: i64) -> i64 {
+    if workday_count <= 0 {
+        return week_target_minutes;
+    }
+    week_target_minutes.div_euclid(workday_count)
 }
 
 /// The slice of `target_minutes` due by the end of the weekday numbered
 /// `weekday_number` (Monday = 1 through Sunday = 7).
 ///
-/// Monday to Thursday it is `daily_target_minutes(target) * weekday_number`.
-/// Friday to Sunday it is the whole target, so the figure never sits under
-/// a target that is not a multiple of 5 minutes (SPEC §2.4).
-pub fn required_minutes(target_minutes: i64, weekday_number: i64) -> i64 {
-    if weekday_number >= 5 {
-        target_minutes
-    } else {
-        daily_target_minutes(target_minutes) * weekday_number
+/// Before the last workday it is the daily target times the workdays on or
+/// before that weekday. From the last workday on, and for a week with no
+/// workday, it is the whole target, so the figure never sits under a
+/// target that does not divide evenly (SPEC §3.4).
+pub fn required_minutes(target_minutes: i64, weekday_number: i64, workdays: Workdays) -> i64 {
+    let Some(last) = workdays.last() else {
+        return target_minutes;
+    };
+    if weekday_number >= last {
+        return target_minutes;
     }
+    daily_target_minutes(target_minutes, workdays.count()) * workdays.through(weekday_number)
 }
 
 /// `(required, gap)` for `today`: `required` is the slice of the target due
 /// by the end of today's weekday, and `gap` is `required - fulfillment`
 /// (positive means still to do). `acct.fulfillment` carries the live minutes
-/// for the current week, so the gap is a point-in-time figure.
-pub fn required_and_gap(acct: &WeekAccounting, today: Date) -> (i64, i64) {
+/// for the current week, so the gap is a point-in-time figure. `workdays`
+/// is the current week's workday set.
+pub fn required_and_gap(acct: &WeekAccounting, today: Date, workdays: Workdays) -> (i64, i64) {
     let weekday_number = i64::from(today.weekday().to_monday_one_offset());
-    let required = required_minutes(acct.target, weekday_number);
+    let required = required_minutes(acct.target, weekday_number, workdays);
     (required, required - acct.fulfillment)
 }
 
@@ -300,48 +344,133 @@ mod tests {
     // with carry") is enforced by that signature, not by a runtime check.
     // Do not widen it.
 
+    /// A workday set of week 2026-07 (Monday 2026-02-09) with the numbered
+    /// weekdays (Monday = 1) marked off.
+    fn off(weekdays: &[usize]) -> Workdays {
+        let week = wk(2026, 7);
+        let dates = week.dates();
+        let marked: BTreeSet<Date> = weekdays.iter().map(|w| dates[w - 1]).collect();
+        Workdays::of_week(week, &marked)
+    }
+
     #[test]
-    fn daily_target_is_a_fifth_of_the_week_target() {
-        assert_eq!(daily_target_minutes(2400), 480); // §7.1's `08h 00m`
+    fn daily_target_is_a_fifth_with_five_workdays() {
+        assert_eq!(daily_target_minutes(2400, 5), 480); // §7.1's `08h 00m`
     }
 
     #[test]
     fn daily_target_floors_rather_than_rounding() {
-        assert_eq!(daily_target_minutes(2002), 400); // 400.4 -> 400
-        assert_eq!(daily_target_minutes(2004), 400); // 400.8 -> 400, not 401
-        assert_eq!(daily_target_minutes(1), 0);
+        assert_eq!(daily_target_minutes(2002, 5), 400); // 400.4 -> 400
+        assert_eq!(daily_target_minutes(2004, 5), 400); // 400.8 -> 400, not 401
+        assert_eq!(daily_target_minutes(1, 5), 0);
+        assert_eq!(daily_target_minutes(2401, 4), 600);
+    }
+
+    #[test]
+    fn daily_target_with_no_workday_is_the_whole_target() {
+        assert_eq!(daily_target_minutes(2400, 0), 2400);
+        assert_eq!(daily_target_minutes(0, 0), 0);
     }
 
     #[test]
     fn daily_target_of_a_zero_target_week_is_zero() {
-        assert_eq!(daily_target_minutes(0), 0);
+        assert_eq!(daily_target_minutes(0, 4), 0);
     }
 
-    // ---- required-by-end-of-today (SPEC §2.4) ----
+    // ---- required-by-end-of-today (SPEC §3.4) ----
 
     #[test]
-    fn required_is_floor_fifth_times_weekday_monday_to_thursday() {
-        assert_eq!(required_minutes(2400, 1), 480);
-        assert_eq!(required_minutes(2400, 2), 960);
-        assert_eq!(required_minutes(2400, 3), 1440);
-        assert_eq!(required_minutes(2400, 4), 1920);
-        assert_eq!(required_minutes(2011, 4), 402 * 4);
-    }
-
-    #[test]
-    fn required_is_the_whole_target_friday_to_sunday() {
+    fn required_without_days_off_matches_v061() {
+        for target in [2400, 2011] {
+            for w in 1..=4 {
+                assert_eq!(
+                    required_minutes(target, w, Workdays::FULL),
+                    (target / 5) * w
+                );
+            }
+        }
+        assert_eq!(required_minutes(2011, 4, Workdays::FULL), 402 * 4);
         for weekday in 5..=7 {
-            assert_eq!(required_minutes(2400, weekday), 2400);
-            assert_eq!(required_minutes(2011, weekday), 2011);
-            assert_eq!(required_minutes(0, weekday), 0);
+            for target in [2400, 2011, 0] {
+                assert_eq!(required_minutes(target, weekday, Workdays::FULL), target);
+            }
         }
     }
 
     #[test]
-    fn required_of_a_zero_target_week_is_zero_every_day() {
-        for weekday in 1..=7 {
-            assert_eq!(required_minutes(0, weekday), 0);
+    fn required_zero_target_is_zero_every_day_and_every_workday_set() {
+        for workdays in [Workdays::FULL, off(&[5])] {
+            for weekday in 1..=7 {
+                assert_eq!(required_minutes(0, weekday, workdays), 0);
+            }
         }
+    }
+
+    #[test]
+    fn required_table_32h_none_fri_mon_wed() {
+        let rows: [(Workdays, [i64; 5]); 4] = [
+            (Workdays::FULL, [384, 768, 1152, 1536, 1920]),
+            (off(&[5]), [480, 960, 1440, 1920, 1920]),
+            (off(&[1]), [0, 480, 960, 1440, 1920]),
+            (off(&[3]), [480, 960, 960, 1440, 1920]),
+        ];
+        for (workdays, cells) in rows {
+            for (i, cell) in cells.iter().enumerate() {
+                assert_eq!(required_minutes(1920, i as i64 + 1, workdays), *cell);
+            }
+            assert_eq!(required_minutes(1920, 6, workdays), 1920);
+            assert_eq!(required_minutes(1920, 7, workdays), 1920);
+        }
+    }
+
+    #[test]
+    fn required_with_five_days_off_is_the_full_target_every_day() {
+        for target in [1920, 2011] {
+            for weekday in 1..=7 {
+                assert_eq!(
+                    required_minutes(target, weekday, off(&[1, 2, 3, 4, 5])),
+                    target
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn required_floors_and_lands_on_the_full_target_from_the_last_workday() {
+        let workdays = off(&[5]);
+        for w in 1..=3 {
+            assert_eq!(required_minutes(2401, w, workdays), 600 * w);
+        }
+        for w in 4..=7 {
+            assert_eq!(required_minutes(2401, w, workdays), 2401);
+        }
+    }
+
+    #[test]
+    fn required_on_or_after_the_last_workday_is_full_including_weekend() {
+        let workdays = off(&[4, 5]);
+        for w in 3..=7 {
+            assert_eq!(required_minutes(2400, w, workdays), 2400);
+        }
+        assert_eq!(required_minutes(2400, 2, workdays), 800 * 2);
+    }
+
+    #[test]
+    fn workdays_of_week_ignores_dates_outside_monday_to_friday() {
+        let week = wk(2026, 7);
+        let marked: BTreeSet<Date> = [week.dates()[5], civil::date(2026, 3, 4)].into();
+        assert_eq!(Workdays::of_week(week, &marked), Workdays::FULL);
+    }
+
+    #[test]
+    fn workdays_last_and_through_edges() {
+        assert_eq!(off(&[1, 2, 3, 4]).last(), Some(5));
+        assert_eq!(off(&[2, 3, 4, 5]).last(), Some(1));
+        assert_eq!(off(&[1, 2, 3, 4, 5]).last(), None);
+        assert_eq!(Workdays::FULL.through(0), 0);
+        assert_eq!(Workdays::FULL.through(7), 5);
+        assert_eq!(off(&[1, 2, 3, 4, 5]).count(), 0);
+        assert_eq!(off(&[5]).count(), 4);
     }
 
     // ---- §7.9 WeekId::next() across year boundaries ----
@@ -754,8 +883,12 @@ mod tests {
     fn required_and_gap_midweek_uses_the_weekday_slice() {
         let thursday = civil::date(2026, 2, 12);
         assert_eq!(
-            required_and_gap(&acct_with(2400, 1755), thursday),
+            required_and_gap(&acct_with(2400, 1755), thursday, Workdays::FULL),
             (1920, 165)
+        );
+        assert_eq!(
+            required_and_gap(&acct_with(2400, 1755), thursday, off(&[5])),
+            (2400, 645)
         );
     }
 
@@ -763,7 +896,7 @@ mod tests {
     fn required_and_gap_friday_to_sunday_uses_the_whole_target() {
         let sunday = civil::date(2026, 2, 15);
         assert_eq!(
-            required_and_gap(&acct_with(2011, 2111), sunday),
+            required_and_gap(&acct_with(2011, 2111), sunday, Workdays::FULL),
             (2011, -100)
         );
     }

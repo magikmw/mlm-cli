@@ -14,8 +14,10 @@ use jiff::{Timestamp, ZonedDateTime};
 use rusqlite::Connection;
 
 use crate::anomalies;
-use crate::cli::{DeleteEntryArgs, NoteArgs, PunchArgs};
-use crate::date::{format_date, format_date_with_weekday, resolve_future_checked_date};
+use crate::cli::{DayOffArgs, DeleteEntryArgs, NoteArgs, PunchArgs};
+use crate::date::{
+    format_date, format_date_with_weekday, resolve_day_off_date, resolve_future_checked_date,
+};
 use crate::emit;
 use crate::history::PunchBuckets;
 use crate::lookback::{self, LookbackEntry, LookbackKind};
@@ -361,6 +363,67 @@ pub fn delete_punch<W: Write>(
     let line = punch_recreate_line(&deleted, today, tz);
     emit(out, &format!("deleted. to recreate: {line}\n"))?;
     Ok(())
+}
+
+/// Mark a date as a day off (days-off spec §3.2). `DATE` is today when
+/// absent. Prints `Day off: <Wkd> <YYYY-MM-DD>` whether the mark is new
+/// or was already there. The mark stays when the output fails.
+pub fn off<W: Write>(
+    conn: &Connection,
+    now: &ZonedDateTime,
+    args: &DayOffArgs,
+    out: &mut W,
+) -> anyhow::Result<()> {
+    let date = resolve_day_off_target(args, now.date())?;
+    storage::insert_day_off(conn, date)?;
+    emit(
+        out,
+        &format!("Day off: {}\n", format_date_with_weekday(date)),
+    )?;
+    Ok(())
+}
+
+/// Unmark a date (days-off spec §3.3). Prints the recreate line when a
+/// mark existed and `nothing to delete for <YYYY-MM-DD>.` when it did not
+/// (exit 0 either way). The delete stays when the output fails.
+pub fn delete_off<W: Write>(
+    conn: &Connection,
+    now: &ZonedDateTime,
+    args: &DayOffArgs,
+    out: &mut W,
+) -> anyhow::Result<()> {
+    let today = now.date();
+    let date = resolve_day_off_target(args, today)?;
+    let line = if storage::delete_day_off(conn, date)? {
+        format!(
+            "deleted. to recreate: {}\n",
+            off_recreate_command(date, today)
+        )
+    } else {
+        format!("nothing to delete for {}.\n", format_date(date))
+    };
+    emit(out, &line)?;
+    Ok(())
+}
+
+/// The date a day-off command acts on. Clap rejects both date forms at
+/// once. No date means today, which goes through the same parser, so a
+/// weekend today is the same weekend error.
+fn resolve_day_off_target(args: &DayOffArgs, today: Date) -> anyhow::Result<Date> {
+    let raw = match args.date_flag.as_deref().or(args.date.as_deref()) {
+        Some(s) => s.to_string(),
+        None => format_date(today),
+    };
+    Ok(resolve_day_off_date(&raw, today)?)
+}
+
+/// `mlm off` for today, `mlm off <YYYY-MM-DD>` for any other date.
+fn off_recreate_command(date: Date, today: Date) -> String {
+    if date == today {
+        "mlm off".to_string()
+    } else {
+        format!("mlm off {}", format_date(date))
+    }
 }
 
 /// Shared date-resolution step for `note()` and `punch()`: `None` means
@@ -2445,5 +2508,328 @@ mod tests {
 
     fn t(h: u32, m: u32) -> Time {
         Time::new(h as i8, m as i8, 0, 0).expect("test fixture is a real time")
+    }
+
+    // --- off / delete off ------------------------------------------------
+
+    /// `[]` is no date, `["--date", X]` the flag form, `[X]` the positional.
+    /// Clap parsing of these forms is covered in `cli.rs` and the binary
+    /// tests.
+    fn off_args(argv: &[&str]) -> DayOffArgs {
+        let value = argv.last().map(|s| s.to_string());
+        if argv.first() == Some(&"--date") {
+            DayOffArgs {
+                date: None,
+                date_flag: value,
+            }
+        } else {
+            DayOffArgs {
+                date: value,
+                date_flag: None,
+            }
+        }
+    }
+
+    fn delete_off_args(argv: &[&str]) -> DayOffArgs {
+        off_args(argv)
+    }
+
+    fn marks(conn: &Connection) -> Vec<Date> {
+        storage::days_off_in_range(conn, d(2026, 1, 1), d(2026, 12, 31)).expect("read marks")
+    }
+
+    fn run_off(conn: &Connection, argv: &[&str]) -> String {
+        let mut out = Vec::new();
+        off(conn, &fixed_now(), &off_args(argv), &mut out).expect("off");
+        written(out)
+    }
+
+    fn run_delete_off(conn: &Connection, argv: &[&str]) -> String {
+        let mut out = Vec::new();
+        delete_off(conn, &fixed_now(), &delete_off_args(argv), &mut out).expect("delete off");
+        written(out)
+    }
+
+    fn off_err(conn: &Connection, now: &ZonedDateTime, argv: &[&str]) -> String {
+        let mut out = Vec::new();
+        let err = off(conn, now, &off_args(argv), &mut out).expect_err("off should fail");
+        assert!(out.is_empty());
+        err.to_string()
+    }
+
+    fn delete_off_err(conn: &Connection, argv: &[&str]) -> String {
+        let mut out = Vec::new();
+        let err = delete_off(conn, &fixed_now(), &delete_off_args(argv), &mut out)
+            .expect_err("delete off should fail");
+        assert!(out.is_empty());
+        err.to_string()
+    }
+
+    #[test]
+    fn off_with_no_date_marks_today() {
+        let conn = test_db();
+        assert_eq!(run_off(&conn, &[]), "Day off: Thu 2026-02-12\n");
+        assert_eq!(marks(&conn), [today()]);
+    }
+
+    #[test]
+    fn off_marks_a_future_absolute_date() {
+        let conn = test_db();
+        assert_eq!(run_off(&conn, &["2026-02-18"]), "Day off: Wed 2026-02-18\n");
+        assert_eq!(marks(&conn), [d(2026, 2, 18)]);
+    }
+
+    #[test]
+    fn off_plus_n_marks_a_future_date() {
+        let conn = test_db();
+        assert_eq!(run_off(&conn, &["+1"]), "Day off: Fri 2026-02-13\n");
+        assert_eq!(run_off(&conn, &["+01"]), "Day off: Fri 2026-02-13\n");
+    }
+
+    #[test]
+    fn off_minus_n_marks_a_past_date() {
+        let conn = test_db();
+        assert_eq!(run_off(&conn, &["-1"]), "Day off: Wed 2026-02-11\n");
+    }
+
+    #[test]
+    fn off_marks_a_past_absolute_date() {
+        let conn = test_db();
+        assert_eq!(run_off(&conn, &["2026-02-09"]), "Day off: Mon 2026-02-09\n");
+    }
+
+    #[test]
+    fn off_date_flag_is_used_when_the_positional_is_absent() {
+        let conn = test_db();
+        assert_eq!(
+            run_off(&conn, &["--date", "2026-02-10"]),
+            "Day off: Tue 2026-02-10\n"
+        );
+    }
+
+    #[test]
+    fn off_twice_prints_the_same_line_and_keeps_one_row() {
+        let conn = test_db();
+        let first = run_off(&conn, &[]);
+        let second = run_off(&conn, &[]);
+        assert_eq!(first, "Day off: Thu 2026-02-12\n");
+        assert_eq!(second, first);
+        assert_eq!(marks(&conn).len(), 1);
+    }
+
+    #[test]
+    fn delete_off_today_prints_bare_recreate() {
+        let conn = test_db();
+        run_off(&conn, &[]);
+        assert_eq!(
+            run_delete_off(&conn, &[]),
+            "deleted. to recreate: mlm off\n"
+        );
+        assert!(marks(&conn).is_empty());
+    }
+
+    #[test]
+    fn delete_off_other_date_prints_dated_recreate() {
+        let conn = test_db();
+        run_off(&conn, &["2026-02-13"]);
+        assert_eq!(
+            run_delete_off(&conn, &["2026-02-13"]),
+            "deleted. to recreate: mlm off 2026-02-13\n"
+        );
+        run_off(&conn, &["2026-02-13"]);
+        assert_eq!(
+            run_delete_off(&conn, &["+1"]),
+            "deleted. to recreate: mlm off 2026-02-13\n"
+        );
+    }
+
+    #[test]
+    fn delete_off_unmarked_date_prints_nothing_to_delete() {
+        let conn = test_db();
+        assert_eq!(
+            run_delete_off(&conn, &["2026-02-11"]),
+            "nothing to delete for 2026-02-11.\n"
+        );
+    }
+
+    #[test]
+    fn delete_off_twice_second_is_nothing_to_delete() {
+        let conn = test_db();
+        run_off(&conn, &[]);
+        run_delete_off(&conn, &[]);
+        assert_eq!(
+            run_delete_off(&conn, &[]),
+            "nothing to delete for 2026-02-12.\n"
+        );
+    }
+
+    #[test]
+    fn delete_off_removes_only_that_date() {
+        let conn = test_db();
+        run_off(&conn, &["2026-02-11"]);
+        run_off(&conn, &["2026-02-13"]);
+        run_delete_off(&conn, &["2026-02-11"]);
+        assert_eq!(marks(&conn), [d(2026, 2, 13)]);
+    }
+
+    #[test]
+    fn off_recreate_command_forms() {
+        assert_eq!(off_recreate_command(today(), today()), "mlm off");
+        assert_eq!(
+            off_recreate_command(d(2026, 2, 13), today()),
+            "mlm off 2026-02-13"
+        );
+    }
+
+    #[test]
+    fn off_on_a_saturday_is_an_error_and_writes_nothing() {
+        let conn = test_db();
+        assert_eq!(
+            off_err(&conn, &fixed_now(), &["2026-02-14"]),
+            "invalid DATE \"2026-02-14\": 2026-02-14 is a Saturday; only Monday to Friday can be marked off"
+        );
+        assert!(marks(&conn).is_empty());
+    }
+
+    #[test]
+    fn off_on_a_sunday_is_an_error() {
+        let conn = test_db();
+        assert_eq!(
+            off_err(&conn, &fixed_now(), &["+3"]),
+            "invalid DATE \"+3\": 2026-02-15 is a Sunday; only Monday to Friday can be marked off"
+        );
+    }
+
+    #[test]
+    fn off_today_on_a_weekend_is_the_weekend_error() {
+        let conn = test_db();
+        let sat = zdt_utc(2026, 2, 14, 10, 0, 0);
+        assert_eq!(
+            off_err(&conn, &sat, &[]),
+            "invalid DATE \"2026-02-14\": 2026-02-14 is a Saturday; only Monday to Friday can be marked off"
+        );
+        assert!(marks(&conn).is_empty());
+    }
+
+    #[test]
+    fn delete_off_on_a_weekend_is_the_weekend_error() {
+        let conn = test_db();
+        assert_eq!(
+            delete_off_err(&conn, &["2026-02-15"]),
+            "invalid DATE \"2026-02-15\": 2026-02-15 is a Sunday; only Monday to Friday can be marked off"
+        );
+    }
+
+    #[test]
+    fn off_plus_zero_is_the_shape_error() {
+        let conn = test_db();
+        assert_eq!(
+            off_err(&conn, &fixed_now(), &["+0"]),
+            "invalid DATE \"+0\": expected YYYY-MM-DD, -N or +N (N >= 1)"
+        );
+        assert_eq!(
+            delete_off_err(&conn, &["+x"]),
+            "invalid DATE \"+x\": expected YYYY-MM-DD, -N or +N (N >= 1)"
+        );
+    }
+
+    #[test]
+    fn off_plus_out_of_range_is_the_range_error() {
+        let conn = test_db();
+        assert_eq!(
+            off_err(&conn, &fixed_now(), &["+99999999999999"]),
+            "invalid DATE \"+99999999999999\": date offset is out of range"
+        );
+    }
+
+    #[test]
+    fn off_storage_failure_is_a_hard_error() {
+        let conn = test_db();
+        conn.execute("DROP TABLE days_off", []).expect("drop");
+        let mut out = Vec::new();
+        let err = off(&conn, &fixed_now(), &off_args(&[]), &mut out).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<StorageError>(),
+            Some(StorageError::Db(_))
+        ));
+        let err = delete_off(&conn, &fixed_now(), &delete_off_args(&[]), &mut out).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<StorageError>(),
+            Some(StorageError::Db(_))
+        ));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn off_keeps_the_dates_punches_and_notes() {
+        let conn = test_db();
+        for (kind, h) in [(PunchKind::Start, 9), (PunchKind::End, 17)] {
+            storage::insert_punch(&conn, kind, today(), t(h, 0), &TimeZone::UTC).expect("seed");
+        }
+        storage::insert_note(&conn, today(), "kept", fixed_now().timestamp()).expect("seed");
+        let punches = punches_for_date(&conn, today()).expect("read");
+        let notes = notes_for_date(&conn, today()).expect("read");
+
+        run_off(&conn, &[]);
+        assert_eq!(marks(&conn), [today()]);
+        assert_eq!(punches_for_date(&conn, today()).unwrap(), punches);
+        assert_eq!(notes_for_date(&conn, today()).unwrap(), notes);
+
+        run_delete_off(&conn, &[]);
+        assert_eq!(punches_for_date(&conn, today()).unwrap(), punches);
+        assert_eq!(notes_for_date(&conn, today()).unwrap(), notes);
+    }
+
+    #[test]
+    fn off_output_failure_keeps_the_mark() {
+        let conn = test_db();
+        let mut full: &mut [u8] = &mut [];
+        let err = off(&conn, &fixed_now(), &off_args(&[]), &mut full).unwrap_err();
+        assert!(err.downcast_ref::<crate::OutputError>().is_some());
+        assert_eq!(marks(&conn), [today()]);
+    }
+
+    #[test]
+    fn delete_off_output_failure_keeps_the_delete() {
+        let conn = test_db();
+        run_off(&conn, &[]);
+        let mut full: &mut [u8] = &mut [];
+        let err = delete_off(&conn, &fixed_now(), &delete_off_args(&[]), &mut full).unwrap_err();
+        assert!(err.downcast_ref::<crate::OutputError>().is_some());
+        assert!(marks(&conn).is_empty());
+    }
+
+    struct BrokenPipeWriter;
+
+    impl Write for BrokenPipeWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+        }
+    }
+
+    #[test]
+    fn broken_pipe_writer_fails_write_and_flush() {
+        let mut w = BrokenPipeWriter;
+        assert!(w.write(b"x").is_err());
+        assert!(w.flush().is_err());
+    }
+
+    #[test]
+    fn off_broken_pipe_exits_141() {
+        let conn = test_db();
+        let r = off(&conn, &fixed_now(), &off_args(&[]), &mut BrokenPipeWriter);
+        assert_eq!(crate::exit_code(&r), 141);
+        run_off(&conn, &[]);
+        let r = delete_off(
+            &conn,
+            &fixed_now(),
+            &delete_off_args(&[]),
+            &mut BrokenPipeWriter,
+        );
+        assert_eq!(crate::exit_code(&r), 141);
     }
 }
