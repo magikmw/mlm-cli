@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.7.0] - 2026-12-23
+
+### ⚠️ Breaking Changes
+
+- mlm 0.7.0 upgrades the database the first time it opens it, and older versions can't open an upgraded database. They stop with `could not migrate database`. Copy the database file before upgrading if you may want to go back
+
+### 🚀 Features
+
+- `mlm off [DATE]` marks a weekday as a day off, and `mlm delete off [DATE]` removes the mark. The date is today by default and can be `YYYY-MM-DD`, `-N` or `+N`, so `mlm off +1` marks tomorrow
+- `status` and `week` spread the week's target over the days you work. With a 32h target and Friday off, Tuesday asks for 16h by end of day, where it used to ask for 12h 48m. A day off never changes the target itself, and a week with no days off shows the same figures as before
+- `status` and `week` show `(day off)` next to a marked date
+
+### 📚 Documentation
+
+- README and `--help` cover `mlm off` and `mlm delete off`
+
 ## [0.6.1] - 2026-12-04
 
 ### 🐛 Bug Fixes
