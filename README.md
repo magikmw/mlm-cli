@@ -702,7 +702,7 @@ Week 2026-51:  16h 00m left to 16h 00m by end of Tuesday (fulfillment 00h 00m / 
 ```
 
 `status` shows `(day off)` after the date in its header, and `mlm
-week` adds `day off` to that day's row. Time worked on a day off still
+week` adds `(day off)` to that day's row. Time worked on a day off still
 counts. Marking a day in an earlier week shows the marker but changes
 no figures, because closed weeks and carry-in come from the target.
 Marking the same day twice is harmless. `mlm delete off [DATE]`
