@@ -2194,7 +2194,7 @@ Target:        40h 00m
         let out = render_week(&view);
         assert!(
             out.lines()
-                .any(|l| l == "  Fri 2026-02-13   00h 00m  day off"),
+                .any(|l| l == "  Fri 2026-02-13   00h 00m (day off)"),
             "{out}"
         );
         let others = |text: &str| -> Vec<String> {
@@ -2215,14 +2215,14 @@ Target:        40h 00m
         let out = render_week(&view);
         assert!(
             out.lines()
-                .any(|l| l == "  Thu 2026-02-12   07h 25m (incl. ongoing)  day off  [!] [i]"),
+                .any(|l| l == "  Thu 2026-02-12   07h 25m (incl. ongoing) (day off)  [!] [i]"),
             "{out}"
         );
         view.rows[3].has_overnight = false;
         let out = render_week(&view);
         assert!(
             out.lines()
-                .any(|l| l == "  Thu 2026-02-12   07h 25m (incl. ongoing)  day off  [!]"),
+                .any(|l| l == "  Thu 2026-02-12   07h 25m (incl. ongoing) (day off)  [!]"),
             "{out}"
         );
     }
@@ -2238,7 +2238,7 @@ Target:        40h 00m
         let out = render_week(&view);
         assert!(
             out.lines()
-                .any(|l| l.ends_with("Mon 2026-02-09   00h 00m  day off")),
+                .any(|l| l.ends_with("Mon 2026-02-09   00h 00m (day off)")),
             "{out}"
         );
     }

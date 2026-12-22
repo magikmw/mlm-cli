@@ -30,7 +30,7 @@ Glossary:
       shown as `<target> target`.
   day off
       A weekday marked with `mlm off`. `mlm status` adds `  (day off)` to
-      the date's header, and `mlm week` adds `  day off` to the date's
+      the date's header, and `mlm week` adds ` (day off)` to the date's
       row. A day off is left out when the week's target is spread over
       workdays.
   est. EOD
@@ -1077,7 +1077,7 @@ mod tests {
         let eod = GLOSSARY.find("\n  est. EOD\n").unwrap();
         assert!(left < off && off < eod);
         assert!(GLOSSARY.contains("`  (day off)`"));
-        assert!(GLOSSARY.contains("`  day off`"));
+        assert!(GLOSSARY.contains("` (day off)`"));
         let flat = GLOSSARY.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
             flat.contains("A day off is left out when the week's target is spread over workdays.")
