@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 199
+- **Next entry**: 200
 - **Last release**: `v0.6.1`
 - **`main`**: `v0.6.1`
-- **Active changeset**: `days-off` (fix pass merged, awaiting user triage before `main`), target `v0.7.0`
+- **Active changeset**: `days-off` (triage done, fresh-eyes check undecided, awaiting user approval for `main`), target `v0.7.0`
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2814,6 +2814,15 @@ agent's `bwrap`-rewritten commands, so it never ran
 (`plans/reports/days-off-fresh-eyes.md`); the user decides how to
 re-run it. Stopped before merging to `main` for the user's
 known-issues pass.
+
+### 199. days-off known-issues triage
+
+The user went through the 12 candidates. Eleven are by design, so
+SPEC §1.2a stays empty. `+N` on `off` and `delete off` only is by
+design for now; `+N` for weeks and months stays on the README's planned
+list. One fix: the `mlm week` row marker is now ` (day off)`, matching
+`(incl. ongoing)` (`54d5c98`, merged in `41949d4`, 1238 tests green).
+The `status` header suffix is unchanged.
 
 ## Open questions (still need answers)
 

@@ -1508,9 +1508,9 @@ view a future week, because `status DATE` rejects a future date (§6.1).
 - `mlm week` shows no `est. EOD`.
 - One row per calendar date in the week, always all 7 even if some
   are empty (`00h 00m`) — consistent shape, easy to scan for gaps.
-  A day off (§3.10) appends `  day off` after the duration and any
+  A day off (§3.10) appends ` (day off)` after the duration and any
   `(incl. ongoing)`, before any `[!]` or `[i]` marker, e.g.
-  `  Fri 2026-12-18   00h 00m  day off`. In a closed week the marker
+  `  Fri 2026-12-18   00h 00m (day off)`. In a closed week the marker
   changes no figure.
   `(incl. ongoing)` marks a date whose open stint's date equals today,
   and only when the requested week is the current one — not just "any
