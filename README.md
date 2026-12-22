@@ -146,9 +146,10 @@ about orphaned ends on the date it wrote to (see below). Nothing else
 prints unless something went wrong. That holds on the first run too,
 when the database is created, except that a first `mlm stop` warns
 about its orphaned end, since no start exists yet for it to pair with.
-`week target` prints one line confirming the stored target. `status`,
-`week` and `export notes` are the commands that produce output.
-`delete note`/`delete punch` are a narrow exception too (see below). A
+`week target` prints one line confirming the stored target, and `off`
+prints one naming the date it marked. `status`, `week` and `export
+notes` are the commands that produce output. `delete note`, `delete
+punch` and `delete off` are a narrow exception too (see below). A
 `status` after punching in/out is still how you confirm things landed
 correctly. Add `-v`/`--verbose` to any command to see debug log lines
 on stderr, including the one-time migration line.
@@ -161,7 +162,7 @@ Any other write failure, such as a full disk under `> file`, prints one
 `error: cannot write output: <reason>` line and exits 1. A change the
 command already made, such as a new week target or a deletion, stays.
 
-Every command has a 1 character alias, except `delete` (`del`) and `export` (`ex`), which have longer ones, and `week target` and `help`, which have none.
+Every command has a 1 character alias, except `delete` (`del`) and `export` (`ex`), which have longer ones, and `week target`, `off` and `help`, which have none.
 I recommend using a 1 character shell alias for `mlm` too, so it's easy to type (I like to use `m`).
 
 ### `mlm start|s [TIME] [NOTE...] [-d/--date DATE]`
