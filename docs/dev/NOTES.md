@@ -2845,8 +2845,11 @@ Tagged at `319e53d`, published 2026-12-23. `release.sh` timed out after
 job unstarted. The job passed on a rerun, and the tag was then created
 and pushed by hand as the script's message says. Close-out added the
 archive banners for `days-off`, and for `jiff-migration` and
-`target-clamp`, whose close-outs had missed them. Still open: the
-`cd-fresh-eyes` hook repair (entry 200).
+`target-clamp`, whose close-outs had missed them. Both release scripts
+now wait up to 1800s for CI (`8914f9c`). The hook problem from entry
+200 is repaired outside this repo. In auto mode the guards hand the
+agent its exact boxed command to run, and a live `cd-fresh-eyes` run
+passed.
 
 ## Open questions (still need answers)
 
