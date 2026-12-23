@@ -1,5 +1,7 @@
 # days-off changeset plan
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Spec: `docs/dev/specs/2026-12-15-days-off.md` (locked). Baseline `v0.6.1`.
 Level: scope only. Each task gets its own task plan at implementation altitude.
 

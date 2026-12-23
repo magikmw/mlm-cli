@@ -1,5 +1,7 @@
 # Review: jiff-migration spec (docs/dev/specs/2026-11-25-jiff-migration.md)
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Reviewed at 9589a14. Spec line refs are to the spec file unless a path is given.
 jiff checked is 1.0.2 (jiff-core 0.1.1) and chrono 0.4.45 from ~/.cargo/registry/src.
 

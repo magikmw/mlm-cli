@@ -1,5 +1,7 @@
 # Task 3 plan: test harness pinning and Windows un-ignore
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Changeset: jiff-migration. Line numbers below are from `jiff-migration` after
 Task 1 merged (`0fe30bc`). Each step still names the content to anchor on, not
 just the line.

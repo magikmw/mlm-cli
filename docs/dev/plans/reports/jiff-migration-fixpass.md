@@ -1,5 +1,7 @@
 # jiff-migration fix pass
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Spec: `docs/dev/plans/reports/jiff-migration-final-review.md`.
 
 The worktree started on `143ccc9`, not on `jiff-migration` (`c5347af`). I rebased it onto `c5347af` before starting.

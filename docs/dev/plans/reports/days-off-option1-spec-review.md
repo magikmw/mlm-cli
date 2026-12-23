@@ -1,5 +1,7 @@
 # Review: short-week-required spec
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Spec: `docs/dev/specs/2026-12-15-short-week-required.md`.
 Checked against `src/week.rs`, `src/render.rs`, `src/status.rs`, `src/cli.rs`, SPEC.md, README.md, NOTES.md.
 

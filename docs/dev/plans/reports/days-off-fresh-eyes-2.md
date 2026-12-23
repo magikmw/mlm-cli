@@ -1,5 +1,7 @@
 # Days off, fresh-eyes run 2
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Today in the sandbox was Tue 2026-12-22, about 23:42 Europe/Warsaw. Earlier weeks were seeded with `start`/`stop --date`.
 
 ## Scenarios

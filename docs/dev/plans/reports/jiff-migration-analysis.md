@@ -1,5 +1,7 @@
 # chrono replacement analysis (jiff vs time vs ignore)
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 ## 1. Inventory
 - 28 files, ~113 lines mention `chrono`/`chrono_tz` (many more in type uses). 17 src files (incl. inline `#[cfg(test)]`), 10 tests/*.rs, 1 example.
 - Rough type counts: NaiveDate ~311, Local ~184, Utc ~166, DateTime ~101, NaiveTime ~86, Duration ~70, Weekday ~31, Days ~31, TimeZone ~25, LocalResult 11, IsoWeek 6, NaiveDateTime 5.

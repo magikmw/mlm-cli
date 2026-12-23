@@ -1,5 +1,7 @@
 # Plan: jiff-migration
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Spec: `docs/dev/specs/2026-11-25-jiff-migration.md` (locked 2026-11-27).
 Background: `docs/dev/plans/reports/jiff-migration-analysis.md`, the two
 spec-review reports, NOTES.md entries 180-181.

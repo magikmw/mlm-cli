@@ -1,5 +1,7 @@
 # Task 2 plan: zone resolution, `MLM_TZ`, zone error
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Changeset plan: `docs/dev/plans/jiff-migration-plan.md` (Task 2, contracts 2 and 5).
 Spec: `docs/dev/specs/2026-11-25-jiff-migration.md` §3.2, §4, §5.
 

@@ -1,5 +1,7 @@
 # Task 1 plan: type swap, dependency change, §3.3 edges
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Changeset plan: `docs/dev/plans/jiff-migration-plan.md` (Task 1 at lines 160-230, contracts at 129-158).
 Spec: `docs/dev/specs/2026-11-25-jiff-migration.md` §1, §3.1, §3.3, §3.4, §4, §5.
 

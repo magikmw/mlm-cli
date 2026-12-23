@@ -1,5 +1,7 @@
 # target-clamp Task 1 report
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 ## Implemented
 
 - `src/week.rs`: `MAX_TARGET_MINUTES` and `clamp_target`, doc lines reworded, T6 test.

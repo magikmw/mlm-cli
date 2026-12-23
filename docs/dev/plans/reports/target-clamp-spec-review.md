@@ -1,5 +1,7 @@
 # target-clamp spec review
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Spec: `docs/dev/specs/2026-12-04-target-clamp.md` (baseline v0.6.0, branch `target-clamp`).
 
 ## Findings

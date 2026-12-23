@@ -1,5 +1,7 @@
 # days-off — final review
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 - Baseline: `v0.6.1` (`80cdecc`)
 - Changeset: `days-off`, tip `bc859f7` (clone `/tmp/cd-scratch/days-off-final`, HEAD verified)
 - Spec: `docs/dev/specs/2026-12-15-days-off.md` (locked), SPEC.md §2.3, §2.4, §3.9, §3.10, §6.1, §7.1, §7.2, §7.4

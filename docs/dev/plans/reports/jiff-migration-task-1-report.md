@@ -1,5 +1,7 @@
 # Completion report: jiff-migration Task 1
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Branch `worktree-agent-ad19eb18799fe9d72`, rebased onto `jiff-migration` at 45d6b4e (the worktree started at v0.5.1).
 
 ## Commits

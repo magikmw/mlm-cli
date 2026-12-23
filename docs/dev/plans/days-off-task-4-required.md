@@ -1,5 +1,7 @@
 # days-off task 4: required engine, history loading and display
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Changeset plan: `docs/dev/plans/days-off-plan.md` §6 T4. Spec: `docs/dev/specs/2026-12-15-days-off.md` §3.4, §3.5, §3.6, §4, §5. Level: implementation.
 
 ## 0. Read for this plan

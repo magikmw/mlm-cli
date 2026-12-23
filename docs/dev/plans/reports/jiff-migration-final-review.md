@@ -1,5 +1,7 @@
 # Final review: jiff-migration
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 - Baseline: `v0.5.1` (`143ccc9`)
 - Branch tip: `37ee47a` (clone `/tmp/cd-scratch/jiff-migration-final`, HEAD verified)
 - Spec: `docs/dev/specs/2026-11-25-jiff-migration.md` §3.1-§3.4, §4

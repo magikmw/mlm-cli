@@ -1,5 +1,7 @@
 # days-off task 3 plan: `off` and `delete off` commands
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Changeset plan: `docs/dev/plans/days-off-plan.md` §6 T3. Spec: `docs/dev/specs/2026-12-15-days-off.md` §3.1 (command side), §3.2, §3.3, §4 (command CLI bullets), §5 (`--help` bullet).
 
 ## Read

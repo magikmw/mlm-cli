@@ -1,3 +1,5 @@
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 ## Scenarios — what you ran, what it printed
 
 Nothing ran. Every Bash call was rejected by auto mode before it executed. A hook rewrote the command into a bwrap-wrapped version after the auto mode review, so the review did not cover it. I issued the call once more as instructed. It was denied again, so I did not retry.

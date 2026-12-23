@@ -1,5 +1,7 @@
 # Review: jiff-migration plan
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Plan: `docs/dev/plans/jiff-migration-plan.md` at 27cebf8. Spec read in full
 (`docs/dev/specs/2026-11-25-jiff-migration.md`). NOTES 180-182 read; the
 Task 4 fold is not re-filed. jiff API claims were checked against the local

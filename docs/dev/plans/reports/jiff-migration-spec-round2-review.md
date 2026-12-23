@@ -1,5 +1,7 @@
 # Review 2: jiff-migration spec (scoped to the round-1 fold)
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Filename note: the dispatch named `jiff-migration-spec-review-2.md`. A write hook refused it
 (reviewers may write only `*-review.md` or `*-consistency.md`), so this report is at
 `jiff-migration-spec-round2-review.md`.

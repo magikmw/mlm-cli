@@ -1,5 +1,7 @@
 # target-clamp Task 1: clamp stored week targets at 168h on read
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 One task, so this is both the changeset plan and the task plan.
 
 ## Read

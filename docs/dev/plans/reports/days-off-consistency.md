@@ -1,5 +1,7 @@
 # days-off consistency review
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Scope: drift between the changeset plan, the four task plans, the spec and NOTES entry 196. Source checked: `src/cli.rs`, `src/date.rs`, `src/main.rs`, `src/week_view.rs`, `src/status.rs`, `src/history.rs`, `src/export.rs`, `src/commands.rs`.
 
 Checked and consistent (no finding):

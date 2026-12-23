@@ -1,5 +1,7 @@
 # Replace chrono with jiff — design spec
 
+> **Archived — historical changeset spec.** Superseded by `docs/dev/SPEC.md`, which folds in the decisions made here.
+
 **Baseline**: written against `v0.5.1` (`143ccc9`).
 **Branch**: `jiff-migration`.
 **Status**: locked 2026-11-27 after two review rounds, §3.3 amended

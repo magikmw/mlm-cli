@@ -1,5 +1,7 @@
 # days-off plan review
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Plan: `docs/dev/plans/days-off-plan.md`. Spec: `docs/dev/specs/2026-12-15-days-off.md`.
 Checked against branch `days-off` source.
 

@@ -1,5 +1,7 @@
 # jiff-migration cross-document consistency review
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Documents compared (all read in full):
 
 - Changeset plan `docs/dev/plans/jiff-migration-plan.md` (CP)

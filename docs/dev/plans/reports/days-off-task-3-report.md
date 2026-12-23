@@ -1,5 +1,7 @@
 # days-off task 3 report
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 ## Implemented
 
 - `src/cli.rs`: `DayOffArgs`, `Command::Off`, `DeleteTarget::Off`, help text, glossary (`left to / over` rewrite, new `day off` entry), inline tests.

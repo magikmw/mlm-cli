@@ -1,5 +1,7 @@
 # Review: days-off spec
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Spec: `docs/dev/specs/2026-12-15-days-off.md`.
 Checked against `src/week.rs`, `src/history.rs`, `src/storage.rs`, `src/db.rs`, `src/date.rs`, `src/cli.rs`, `src/render.rs`, `src/status.rs`, `src/week_view.rs`, SPEC.md, README.md, NOTES.md 192/193 and `days-off-option1-spec-review.md`.
 

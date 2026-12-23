@@ -1,5 +1,7 @@
 # Clamp stored week targets at 168h — design spec
 
+> **Archived — historical changeset spec.** Superseded by `docs/dev/SPEC.md`, which folds in the decisions made here.
+
 **Baseline**: written against `v0.6.0` (`10b8c33`).
 **Branch**: `target-clamp`.
 **Status**: locked 2026-12-04 after one review round

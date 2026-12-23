@@ -1,5 +1,7 @@
 # target-clamp plan review
 
+> **Archived — historical review/report record.** Not authoritative. Current spec: `docs/dev/SPEC.md`.
+
 Plan: `docs/dev/plans/target-clamp-task-1-clamp.md`. Spec: `docs/dev/specs/2026-12-04-target-clamp.md`.
 
 Verified against source: both production SELECTs of `week_targets` are covered, the constant move has no cycle, and the line numbers in "Facts" are right. The findings below are what remains.

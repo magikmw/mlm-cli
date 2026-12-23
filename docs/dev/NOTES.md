@@ -10,10 +10,10 @@ Read this block at changeset start, not the log below. Update it at
 each phase close. Find log entries with `grep -n '^[0-9]\+\. '` and
 read only the one you need.
 
-- **Next entry**: 201
-- **Last release**: `v0.6.1`
-- **`main`**: `v0.6.1`
-- **Active changeset**: `days-off` (all phases done up to release), target `v0.7.0`
+- **Next entry**: 202
+- **Last release**: `v0.7.0`
+- **`main`**: `v0.7.0`
+- **Active changeset**: none
 - **Possible issues**: SPEC.md §1.2a (the only list; not duplicated here)
 - **Triage rules**: "Triaging review findings" below; apply at every fold
 
@@ -2837,6 +2837,16 @@ and no crash. The user approved three wording fixes (1, 11, 12): `off
 --help` says the week's target does not change, README lists `off`
 among the commands without an alias and among those that print. The
 rest stay as they are. The user approved the merge into local `main`.
+
+### 201. v0.7.0 released
+
+Tagged at `319e53d`, published 2026-12-23. `release.sh` timed out after
+600s because GitHub had no free `macos-15` runner and cancelled that CI
+job unstarted. The job passed on a rerun, and the tag was then created
+and pushed by hand as the script's message says. Close-out added the
+archive banners for `days-off`, and for `jiff-migration` and
+`target-clamp`, whose close-outs had missed them. Still open: the
+`cd-fresh-eyes` hook repair (entry 200).
 
 ## Open questions (still need answers)
 

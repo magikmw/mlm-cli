@@ -1,5 +1,7 @@
 # days-off task 2: days-off date parsing
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Changeset plan: `docs/dev/plans/days-off-plan.md` §6 T2, contract C3.
 Spec: `docs/dev/specs/2026-12-15-days-off.md` §3.1, §4 (`DATE` parsing bullets).
 

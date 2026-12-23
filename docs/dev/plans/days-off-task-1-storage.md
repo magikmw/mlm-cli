@@ -1,5 +1,7 @@
 # days-off task 1 plan: schema and storage
 
+> **Archived — historical planning record.** Not authoritative. Current spec: `docs/dev/SPEC.md`. Design/process history: `docs/dev/NOTES.md`.
+
 Changeset plan: `docs/dev/plans/days-off-plan.md` §6 T1. Spec: `docs/dev/specs/2026-12-15-days-off.md` §3.6, §4.
 
 ## Read
