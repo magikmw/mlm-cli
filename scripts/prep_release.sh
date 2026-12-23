@@ -7,7 +7,7 @@
 # The CI check needs `gh` (authenticated), `jq` and push access to
 # `origin`. It pushes HEAD to a throwaway `release-check` branch, waits
 # for its CI run, then deletes the branch. CI_CHECK_TIMEOUT (seconds,
-# default 600) caps the wait.
+# default 1800) caps the wait.
 # A failed or skipped check asks whether to continue.
 # Split with `release.sh` to allow for clean changelog curation until I figure
 # out how to do it better.
@@ -99,7 +99,7 @@ fi
 
 ci_branch="release-check"
 ci_interval=15
-ci_timeout="${CI_CHECK_TIMEOUT:-600}"
+ci_timeout="${CI_CHECK_TIMEOUT:-1800}"
 ci_sha="$(git rev-parse HEAD)"
 ci_pushed=0
 ci_outcome=""

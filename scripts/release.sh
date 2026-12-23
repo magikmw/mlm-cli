@@ -81,7 +81,7 @@ else
     repo="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
     elapsed=0
     interval=15
-    timeout=600
+    timeout=1800
 
     echo "Waiting for CI to pass on ${sha}..."
 
